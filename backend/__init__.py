@@ -299,7 +299,10 @@ def register(api) -> None:
                 self.st["percent"] = int(percent)
             self.save()
             try:
-                from frontend.ui_web.agent_modes import push_ui_event
+                try:
+                    from backend.plugin_api import push_ui_event
+                except ImportError:  # app older than backend.plugin_api
+                    from frontend.ui_web.agent_modes import push_ui_event
                 push_ui_event({"type": "background_job", "id": f"plugin:{pid}:setup", "source": "plugin",
                                "title": "Hand Mouse setup", "detail": self.st["detail"],
                                "percent": self.st["percent"], "phase": "working", "cancelable": False})
@@ -320,11 +323,17 @@ def register(api) -> None:
                     s["status"] = "error"
             self.save()
             try:
-                from frontend.ui_web.agent_modes import push_ui_event
+                try:
+                    from backend.plugin_api import push_ui_event
+                except ImportError:  # app older than backend.plugin_api
+                    from frontend.ui_web.agent_modes import push_ui_event
                 push_ui_event({"type": "background_job", "id": f"plugin:{pid}:setup", "source": "plugin",
                                "title": "Hand Mouse setup", "detail": "Ready: press Start" if ok else error[:120],
                                "percent": 100 if ok else None, "phase": "done" if ok else "error", "cancelable": False})
-                from frontend.notifications import alert
+                try:
+                    from backend.plugin_api import alert
+                except ImportError:  # app older than backend.plugin_api
+                    from frontend.notifications import alert
                 alert("Hand Mouse", "Ready: press Start." if ok else "Setup failed.", level="ok" if ok else "error")
             except Exception:
                 pass
