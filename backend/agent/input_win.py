@@ -164,8 +164,9 @@ def send(records: list[tuple]) -> int:
     return sent
 
 
-def type_text(text: str, stop: threading.Event | None = None) -> int:
-    """Type character by character; stops early (and returns the count) when `stop` is set."""
+def type_text(text: str, stop: threading.Event | None = None, pace: float = TYPE_PAUSE_S) -> int:
+    """Type character by character, `pace` seconds apart (the action speed); stops early (and returns
+    the count) when `stop` is set."""
     n = 0
     for group in plan_text(text):
         if stop is not None and stop.is_set():
@@ -173,7 +174,7 @@ def type_text(text: str, stop: threading.Event | None = None) -> int:
         if send(group) != len(group):
             break
         n += 1
-        time.sleep(TYPE_PAUSE_S)
+        time.sleep(max(0.001, float(pace)))
     return n
 
 

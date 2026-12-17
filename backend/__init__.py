@@ -160,13 +160,10 @@ def register(api) -> None:
         os.replace(tmp, F(name))
 
     def child_env() -> dict:
-        # Ducky's own Tcl/Python paths break the venv's tkinter (Tcl version conflict) and imports.
         # Every child also runs with cwd=base(): `python -c` puts the cwd on sys.path, and Ducky's
         # cwd holds its own Python 3.13 extension modules (_ctypes) that crash the venv's Python.
-        env = {k: v for k, v in os.environ.items()
-               if k.upper() not in ("TCL_LIBRARY", "TK_LIBRARY", "PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP")}
-        env["PYTHONIOENCODING"] = "utf-8"
-        return env
+        from .agent.hud import child_env as clean_env
+        return clean_env()
 
     def venv_python(windowless: bool = False) -> Path:
         if sys.platform != "win32":
@@ -462,6 +459,12 @@ def register(api) -> None:
 
     # ---------- run ----------
 
+    def agent_live() -> dict:
+        v = read_json("agent/hud.json") or {}
+        from .agent.hud import settle
+        v = settle(v, v.get("base", "off"), time.time()) if v else {}
+        return {"state": v.get("state", "off"), "line": str(v.get("line") or "")[:120]}
+
     def status() -> dict:
         run = running()
         info = read_json("status.json") or {}
@@ -487,6 +490,7 @@ def register(api) -> None:
                "match": info.get("match") if run else None, "record": info.get("record") if run else None,
                "events": info.get("events") or [], "last_record": read_json("record_last.json"),
                "talking": F("talking").exists(),  # the agent's push to talk is recording now
+               "agent": agent_live(),  # what the agent is doing (the on-screen bar's state)
                "settings": settings()}
         if run and info.get("warning"):
             out["warning"] = info["warning"]

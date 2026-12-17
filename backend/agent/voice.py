@@ -7,7 +7,10 @@ turns itself off after IDLE_S without a talk.
 
 from __future__ import annotations
 
+import array
+import collections
 import io
+import math
 import sys
 import threading
 import time
@@ -29,6 +32,56 @@ def wav_bytes(pcm: bytes, rate: int = RATE) -> bytes:
         w.setframerate(rate)
         w.writeframes(pcm)
     return buf.getvalue()
+
+
+def rms_level(pcm: bytes) -> float:
+    """Loudness of 16-bit mono audio as 0..1 (normal speech lands around 0.2-0.6)."""
+    if len(pcm) < 2:
+        return 0.0
+    a = array.array("h", pcm[: len(pcm) // 2 * 2])
+    rms = math.sqrt(sum(s * s for s in a) / len(a))
+    return min(1.0, rms / 4000.0)
+
+
+class Vad:
+    """Hands-free: speech starts when the level stays above the room's noise for START_S and ends after
+    END_S of quiet. step(level, now) -> 'start' | 'end' | None. Turns under MIN_S are dropped."""
+
+    START_S, END_S, MIN_S = 0.15, 0.8, 0.4
+
+    def __init__(self):
+        self.floor = 0.02
+        self.talking = False
+        self.above_since = self.quiet_since = self.began = None
+
+    def threshold(self) -> float:
+        return max(0.06, self.floor * 3)
+
+    def step(self, level: float, now: float) -> str | None:
+        loud = level > self.threshold()
+        if not self.talking:
+            if not loud:
+                self.floor += (level - self.floor) * 0.05  # learn the room while nobody talks
+                self.above_since = None
+                return None
+            if self.above_since is None:
+                self.above_since = now
+            if now - self.above_since >= self.START_S:
+                self.talking, self.began, self.quiet_since = True, self.above_since, None
+                return "start"
+            return None
+        if loud:
+            self.quiet_since = None
+            return None
+        if self.quiet_since is None:
+            self.quiet_since = now
+        if now - self.quiet_since >= self.END_S:
+            self.talking, self.above_since = False, None
+            return "end" if self.quiet_since - self.began >= self.MIN_S else "drop"
+        return None
+
+    def reset(self) -> None:
+        self.talking, self.above_since, self.quiet_since = False, None, None
 
 
 def describe_pointed(p: dict | None) -> str:
@@ -90,13 +143,16 @@ class Recorder:
         self.chunks: list[bytes] = []
         self.w.waveInStart(self.h)
 
-    def pump(self) -> None:
-        """Collect finished buffers and hand them back to Windows."""
+    def pump(self) -> list[bytes]:
+        """Collect finished buffers and hand them back to Windows; returns the new ones."""
+        new = []
         for hd, b in zip(self.hdrs, self.bufs):
             if hd.dwFlags & 0x1:  # WHDR_DONE
-                self.chunks.append(b.raw[:hd.dwBytesRecorded])
+                new.append(b.raw[:hd.dwBytesRecorded])
                 hd.dwFlags &= ~0x1
                 self.w.waveInAddBuffer(self.h, self.ct.byref(hd), self.ct.sizeof(self.HDR))
+        self.chunks += new
+        return new
 
     def stop(self) -> bytes:
         self.pump()
@@ -129,9 +185,11 @@ class Listener:
     """Hold the talk keys (or a 'talk' hand gesture: held() true) -> record; let go -> on_talk(pcm, pointed).
     Ends on stop() or after IDLE_S. state: ready | listening | sending, told to on_state as it changes."""
 
-    def __init__(self, vks: list[int], on_talk, element_at=None, held=None, on_state=None):
+    def __init__(self, vks: list[int], on_talk, element_at=None, held=None, on_state=None, on_level=None,
+                 hands_free: bool = False, muted=None):
         self.vks, self.on_talk, self.element_at = vks, on_talk, element_at
-        self.held, self.on_state = held, on_state
+        self.held, self.on_state, self.on_level = held, on_state, on_level
+        self.hands_free, self.muted = hands_free, muted  # muted(): Ducky is speaking, don't listen
         self.state, self.since = "ready", time.time()
         self.stop_ev = threading.Event()
         self.last = time.monotonic()
@@ -173,7 +231,66 @@ class Listener:
         finally:
             self._set("off")
 
+    def _level(self, chunks: list[bytes]) -> None:
+        if chunks and self.on_level is not None:
+            self.on_level(rms_level(chunks[-1]))
+
+    def _finish(self, pcm: bytes) -> None:
+        self._set("sending")
+        pointed = cursor_and_window()
+        if self.element_at is not None:
+            pointed["element"] = self.element_at(pointed["x"], pointed["y"])
+        threading.Thread(target=self._send, args=(pcm, pointed), daemon=True).start()
+
+    def _hands_free(self):
+        """Always listening (Skydive style): the voice detector cuts turns; the talk key still works."""
+        import ctypes
+        key = ctypes.windll.user32.GetAsyncKeyState
+        try:
+            rec = Recorder()
+        except RuntimeError as exc:
+            self.on_talk(b"", {"error": str(exc)})
+            return
+        vad, pre, turn = Vad(), collections.deque(maxlen=4), None  # 0.4 s kept from before the start
+        try:
+            while not self.stop_ev.wait(POLL_S):
+                if time.monotonic() - self.last > IDLE_S:
+                    return
+                new = rec.pump()
+                rec.chunks.clear()
+                if self.muted is not None and self.muted():
+                    vad.reset()
+                    turn = None
+                    continue
+                pushed = self._down(key)
+                for ch in new:
+                    lvl = rms_level(ch)
+                    if self.on_level is not None and turn is not None:
+                        self.on_level(lvl)
+                    ev = "start" if pushed and turn is None else vad.step(1.0 if pushed else lvl, time.monotonic())
+                    if turn is None and ev == "start":
+                        turn = list(pre)
+                        self.last = time.monotonic()
+                        self._set("listening")
+                    if turn is not None:
+                        turn.append(ch)
+                        if len(turn) * 0.1 > MAX_TALK_S:
+                            ev = "end"
+                    else:
+                        pre.append(ch)
+                    if turn is not None and ev in ("end", "drop"):
+                        pcm, turn = b"".join(turn), None
+                        pre.clear()
+                        if ev == "end":
+                            self._finish(pcm)
+                        else:
+                            self._set("ready")
+        finally:
+            rec.stop()
+
     def _listen(self):
+        if self.hands_free:
+            return self._hands_free()
         import ctypes
         key = ctypes.windll.user32.GetAsyncKeyState
         while not self.stop_ev.wait(POLL_S):
@@ -192,10 +309,5 @@ class Listener:
             self._set("listening")
             t0 = time.monotonic()
             while self._down(key) and time.monotonic() - t0 < MAX_TALK_S and not self.stop_ev.wait(POLL_S):
-                rec.pump()
-            pcm = rec.stop()
-            self._set("sending")
-            pointed = cursor_and_window()
-            if self.element_at is not None:
-                pointed["element"] = self.element_at(pointed["x"], pointed["y"])
-            threading.Thread(target=self._send, args=(pcm, pointed), daemon=True).start()
+                self._level(rec.pump())
+            self._finish(rec.stop())

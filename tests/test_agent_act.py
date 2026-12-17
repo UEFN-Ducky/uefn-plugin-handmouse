@@ -23,6 +23,15 @@ def plan(**kw):
     return act.plan_action(elements=ELS, look=LOOK, route=uefn_lane.route, match=uia.match, **kw)
 
 
+def test_bar_words_and_where_the_cursor_goes():
+    p = plan(intent="click", target="Play")
+    assert act.human(p) == ("Clicking Play", "Play")
+    assert act.where(p) == ([630, 24], [600, 10, 60, 28])
+    k = plan(intent="press", keys="ctrl+s")
+    assert act.human(k) == ("Pressing ctrl+s", "ctrl+s") and act.where(k) == (None, None)
+    assert act.human(plan(intent="click", target="build verse"))[0] == "Running compile verse"
+
+
 def test_tool_rung_beats_clicking():
     p = plan(intent="click", target="build verse button")
     assert p["rung"] == "tool" and p["tool"] == "workspace_compile_verse"

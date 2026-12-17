@@ -530,6 +530,20 @@ VK.update({"pgup": 0x21, "pgdn": 0x22, "capslock": 0x14, "pause": 0x13, "scrolll
            ",": 0xBC, ".": 0xBE, "/": 0xBF})
 
 
+AGENT_BUSY_MAX_S = 30  # an agent_busy file older than this was left behind by a crash: ignore it
+
+
+def file_age(path, now):
+    try:
+        return now - os.path.getmtime(path)
+    except OSError:
+        return None
+
+
+def agent_busy(age):
+    return age is not None and age < AGENT_BUSY_MAX_S
+
+
 def parse_keys(text):
     """'ctrl+shift+t' -> [vk, ...]; raises ValueError on an unknown key."""
     out = []
@@ -546,6 +560,7 @@ def parse_keys(text):
 
 
 def selftest():
+    assert agent_busy(0.5) and not agent_busy(None) and not agent_busy(AGENT_BUSY_MAX_S + 1)  # stale file ignored
     # landmarks: wrist (0) at bottom, middle MCP (9) 0.2 above -> hand size 0.2
     def hand(fingers=(True, True, True, True), thumb_to=None):
         p = [(0.5, 0.8)] * 21
@@ -1073,7 +1088,8 @@ class Overlay:
     KEY = "#010203"
     COLORS = {"move": "#38bdf8", "drag": "#22c55e", "scroll": "#f59e0b", "gesture": "#a855f7",
               "recording": "#ef4444", "paused": "#9ca3af", "nohand": "#9ca3af", "touch": "#facc15",
-              "listening": "#f43f5e"}  # the agent's push to talk is recording
+              "listening": "#f43f5e",  # the agent's push to talk is recording
+              "agent": "#8b5cf6"}  # the agent is acting: the hand steps aside
 
     def __init__(self, user32):
         import tkinter as tk
@@ -1106,7 +1122,7 @@ class Overlay:
         if mode != self.mode:
             col = self.COLORS.get(mode, self.COLORS["move"])
             self.c.itemconfig(self.ring, outline=col)
-            self.c.itemconfig(self.dot, fill=col if mode in ("drag", "recording", "listening") else self.KEY)
+            self.c.itemconfig(self.dot, fill=col if mode in ("drag", "recording", "listening", "agent") else self.KEY)
             self.mode = mode
         self.root.geometry(f"+{int(x) - 26}+{int(y) - 26}")
         self.root.update()
@@ -1351,6 +1367,7 @@ def main(folder, parent):
     overlay_failed = cfg.get("overlay", True) and overlay is None
     rec = None  # {id, name, phase, until, samples}
     fx, fy = OneEuro(), OneEuro()
+    yielding = False  # the agent is acting: no cursor moves or clicks from the hand
     roles = {}  # sticky two-hand roles (assign_hands)
     match_info = None
     last_cfg = last_preview = last_status = time.time()
@@ -1466,7 +1483,26 @@ def main(folder, parent):
                         write_atomic(P("record_result.json"), json.dumps(result))
                         event(f"Recorded '{rec['name']}' ({len(samples)} samples)" if "samples" in result else "Recording failed: hand not seen")
                         rec = None
+            elif agent_busy(file_age(P("agent_busy"), now)):
+                if not yielding:  # let go of everything the hand holds, once
+                    undo(gest.release())
+                    release_game_keys()
+                    gm.reset()
+                    mover.drop()
+                    if not held_gesture.get("talk"):
+                        let_go_gesture()
+                    event("The agent is working: your hand is paused")
+                    yielding = True
+                mode = "agent"
+                hit, dist, fire = matcher.step(feats, now)  # only a talk gesture still works
+                if held_gesture and (hit is None or hit["id"] != held_gesture.get("id")):
+                    let_go_gesture()
+                if fire and (fire.get("action") or {}).get("type") == "talk":
+                    run_action(fire)
             else:
+                if yielding:
+                    yielding = False
+                    event("Your hand is back in control")
                 hit, dist, fire = matcher.step(feats, now)
                 match_info = {"name": hit.get("name"), "id": hit["id"], "distance": round(dist, 3)} if hit else (
                     {"name": None, "distance": round(dist, 3)} if feat else None)

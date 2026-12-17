@@ -261,7 +261,7 @@
     <button class="run" id="run" data-act="run" disabled><i id="runIcon"></i><span id="runLabel">Start</span></button>
     <div class="chip" id="chip" style="--c:var(--muted);--tc:var(--fg)"><i></i><span id="chipText">Loading…</span></div>
     <div class="fps" id="fps" hidden><i id="handDot"></i><span id="fpsText"></span></div>
-    <div class="fps" id="talkChip" role="status" title="The Hand Mouse agent is recording what you say" hidden><i style="background:var(--red);animation:pulse 1s infinite"></i><span style="color:var(--red);font-weight:700">Listening…</span></div>
+    <div class="fps" id="talkChip" role="status" hidden><i id="talkDot" style="animation:pulse 1s infinite"></i><span id="talkText" style="font-weight:700;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span></div>
     <div style="flex:1"></div>
     <button class="gamebtn" id="gameBtn" data-act="game" title="Ctrl+Alt+G toggles it anywhere">Game mode <small>Ctrl+Alt+G</small><span class="tog" id="gameTog"><span></span></span></button>
     <button class="gear" id="gear" data-act="settings" aria-label="Settings" title="Settings">
@@ -478,7 +478,18 @@
       $("runLabel").textContent = ready ? "Start" : s.setup === "working" ? `Setting up ${(s.setup_progress || {}).percent || 0}%` : "Set up first";
     }
     $("fps").hidden = !s.running;
-    $("talkChip").hidden = !s.talking;
+    // the agent: listening to you, or busy (your hand is paused while it acts)
+    const ag = s.agent || {}, AG = { listening: ["Listening…", "red"], sending: ["Hearing you…", "amber"],
+      thinking: ["Agent thinking", "purple"], speaking: ["Agent speaking", "green"], acting: ["Agent working: your hand is paused", "blue"],
+      paused: ["Agent paused: you have the mouse", "amber"], needs_ok: ["Agent needs your OK", "amber"] };
+    const show = s.talking ? AG.listening : AG[ag.state];
+    $("talkChip").hidden = !show;
+    if (show) {
+      $("talkDot").style.background = V(show[1]);
+      $("talkText").style.color = V(show[1]);
+      $("talkText").textContent = show[0] + (ag.line && !s.talking ? ` · ${ag.line}` : "");
+      $("talkChip").title = $("talkText").textContent;
+    }
     $("handDot").style.background = s.hand ? V("green") : V("muted");
     $("fpsText").textContent = `${handsText(s)} · ${Math.round(s.fps || 0)} fps${s.out_hz ? ` → ${s.out_hz} Hz` : ""}`;
     $("fps").title = `Camera: ${Math.round(s.fps || 0)} pictures a second. Cursor: updated ${s.out_hz || 0} times a second, ${s.ms || 0} ms after each picture.`;

@@ -14,20 +14,28 @@ import threading
 import time
 from pathlib import Path
 
-from . import act, eyes, guard_win, input_win, modes, recipes, safety, uefn_lane, uia, voice
+from . import act, eyes, guard_win, hud, hud_src, input_win, live, modes, recipes, safety, uefn_lane, uia, voice
 
 AGENT_INTENT = r"\b(hand ?mouse|screen agent|voice control|point and say|click that|what is this)\b"
 ELEMENTS_FRESH_S = 60
 RUN_GAP_S = 300  # steps further apart than this start a new run (for recipes)
 STOP = threading.Event()  # set by stop / panic: typing ends at the next character
 _LISTEN: dict = {"listener": None}  # push to talk, only while turned on
+# the on-screen bar, the voice and the chat being followed; stopped_at: refuse new actions for a moment
+_RUN: dict = {"overlay": None, "speaker": None, "follow": None, "chat": "", "stopped_at": 0.0}
 CHAT_KEY = "agent.local.chat"
+STOP_HOLD_S = 20  # after a Stop, actions wait this long unless the person talks again
 
 
 def unload() -> None:
     STOP.set()
+    _RUN["follow"] = None
     if _LISTEN["listener"] is not None:
         _LISTEN["listener"].stop()
+    if _RUN["speaker"] is not None:
+        _RUN["speaker"].hush()
+    if _RUN["overlay"] is not None:
+        _RUN["overlay"].stop()
     if sys.platform == "win32":
         input_win.release_all()
 
@@ -64,6 +72,43 @@ def register_agent(api) -> None:
         tmp = adir() / (name + ".tmp")
         tmp.write_text(json.dumps(value), encoding="utf-8")
         os.replace(tmp, adir() / name)
+
+    # ---------- what the agent is doing: the on-screen bar, the voice ----------
+
+    board = hud.Board(adir())
+    busy_flag = Path(api.local_dir()) / "agent_busy"  # the hand tracker steps aside while it exists
+
+    def setting(key: str, default):
+        return _setting(api.plugin_id, key, default)
+
+    def ensure_bar() -> None:
+        if sys.platform != "win32" or not setting("show_bar", True):
+            return
+        if _RUN["overlay"] is None:
+            panic = guard_win.PANIC_VK.get(str(setting("panic_key", "F12")).upper(), 0x7B)
+            _RUN["overlay"] = hud.Overlay(board, on_stop=lambda why: stop_agent(why, cancel_chat=True), panic_vk=panic)
+        out = _RUN["overlay"].start(Path(api.local_dir()) / "venv" / "Scripts" / "pythonw.exe", hud_src.HUD)
+        if not out.get("ok"):
+            api.log(f"on-screen bar: {out.get('error')}")
+
+    def bar_up() -> bool:
+        return _RUN["overlay"] is not None and _RUN["overlay"].running()
+
+    def speaker() -> live.Speaker:
+        if _RUN["speaker"] is None:
+            from backend import plugin_api  # Ducky's own Windows voice (the chat's read-aloud)
+
+            def on_speaking(on: bool, line: str) -> None:
+                if on:
+                    board.set("speaking", line=line)
+                elif board.snapshot()["state"] == "speaking":
+                    board.set("thinking" if _RUN["follow"] else board.base)
+
+            _RUN["speaker"] = live.Speaker(plugin_api._run, on_speaking, str(setting("voice", "") or ""))
+        return _RUN["speaker"]
+
+    def talk_back() -> bool:
+        return bool(setting("talk_back", True))
 
     def look(target: str = "", max_width: int = eyes.MAX_W) -> dict:
         try:
@@ -179,6 +224,11 @@ def register_agent(api) -> None:
                window: str = "", confirmed: bool = False) -> dict:
         if not str(intent or "").strip() and not keys:
             return {"ok": False, "error": "Say what to do: intent click | double_click | right_click | type | press | scroll | focus | do."}
+        held = STOP_HOLD_S - (time.time() - _RUN["stopped_at"])
+        if held > 0:
+            return {"ok": False, "stopped": True,
+                    "error": "The person pressed Stop. Don't go on with this task: ask them what to do next.",
+                    "retry_after_s": round(held)}
         mode = modes.current_mode(data)
         look = read_local("last_look.json")
         els, hwnd = [], 0
@@ -198,29 +248,53 @@ def register_agent(api) -> None:
         if not plan.get("ok"):
             return plan
         line = act.describe(plan)
+        say, label = act.human(plan)
+        point, box = act.where(plan)
+        shown = dict(target=label, point=point, box=box)
+        ensure_bar()
         reason = safety.needs_confirmation(intent, target, text, keys, tool=plan.get("tool", ""))
         if mode == "rehearse" or not modes.allows(mode, plan["rung"]):
+            board.set("done", line=f"Would be {say[0].lower() + say[1:]}" if say else "", **shown)
             return {"ok": True, "done": False, "mode": mode, "would": line, "rung": plan["rung"],
                     "at": plan.get("at"), "would_ask_first": reason, "note": modes.why_not(mode, plan["rung"])}
         if reason and not confirmed:
+            board.set("needs_ok", line=f"{say}: it {reason}", **shown)
             return {"ok": False, "needs_confirmation": True, "would": line, "reason": reason,
                     "note": f"This {reason}. Ask the person; call again with confirmed=true only if they say yes."}
         if sys.platform != "win32" and plan["rung"] != "tool":
             return {"ok": False, "error": "Hand Mouse's agent acts on Windows only."}
         STOP.clear()
+        sp = hud.speed(str(setting("action_speed", "balanced")))
+        board.speed = str(setting("action_speed", "balanced"))
+        plan["pace"] = sp["type_s"]
+        board.set("acting", line=say, phase="type" if intent == "type" else "click", **shown)
+        if point and bar_up():
+            time.sleep(min(1.0, sp["glide_s"]))  # the agent cursor gets there first, so you see where it acts
         run = dict(hwnd=hwnd, call_tool=api.call_tool, uia=uia, iw=input_win, parse_keys=_parse_keys(),
                    stop=STOP, dpi=eyes._DpiAware)
-        if plan["rung"] == "input":
-            with guard_win.Guard(STOP, _setting(api.plugin_id, "panic_key", "F12")) as g:
-                out = act.execute(plan, guard=g, **run)
-            if g.reason:
-                released = input_win.release_all()
-                return {"ok": False, "stopped": g.reason, "released": released, "mode": mode,
-                        "note": f"Stopped: {g.reason}. Ask the person before trying again."}
-        else:
-            out = act.execute(plan, **run)
+
+        def on_pause(on: bool) -> None:
+            board.set("paused" if on else "acting", line=say, phase="click", **shown)
+
+        try:
+            busy_flag.write_text("1", encoding="utf-8")
+            if plan["rung"] == "input":
+                with guard_win.Guard(STOP, setting("panic_key", "F12"), on_pause) as g:
+                    out = act.execute(plan, guard=g, **run)
+                if g.reason:
+                    released = input_win.release_all()
+                    board.set("stopped", line=f"Stopped: {g.reason}")
+                    return {"ok": False, "stopped": g.reason, "released": released, "mode": mode,
+                            "note": f"Stopped: {g.reason}. Ask the person before trying again."}
+            else:
+                out = act.execute(plan, **run)
+        finally:
+            busy_flag.unlink(missing_ok=True)
         if out.get("ok"):
             remember_step(plan, line)
+            board.set("thinking", line=f"Done: {say}")  # the chat agent goes on from here
+        else:
+            board.set("thinking", line=f"Didn't work: {say}")
         return {**out, "mode": mode, "rung": plan["rung"]}
 
     @api.tool(intent=AGENT_INTENT, listener=False)
@@ -232,17 +306,69 @@ def register_agent(api) -> None:
     api.register_panel_rpc("agent_act", lambda intent="", target="", text="", keys="", x=-1, y=-1, window="",
                            confirmed=False: do_act(intent, target, text, keys, x, y, window, confirmed))
 
-    def stop_agent() -> dict:
+    def stop_agent(why: str = "Stop", cancel_chat: bool = False) -> dict:
+        """cancel_chat: the person stopped it (bar, Esc twice, panic key, 'stop'): the chat's run ends too."""
         STOP.set()
+        _RUN["stopped_at"] = time.time()
         released = input_win.release_all() if sys.platform == "win32" else []
-        return {"ok": True, "stopped": True, "released": released}
+        if _RUN["speaker"] is not None:
+            _RUN["speaker"].hush()
+        busy_flag.unlink(missing_ok=True)
+        chat = _RUN["chat"] if _RUN["follow"] else ""
+        _RUN["follow"] = None
+        if cancel_chat and chat:
+            try:
+                api.call_tool("ducky_agent_stop", {"conv_id": chat})
+            except Exception as exc:  # the chat may have finished already
+                api.log(f"stop chat: {str(exc)[:160]}")
+        board.set("stopped", line=f"Stopped ({why})")
+        return {"ok": True, "stopped": True, "released": released, "why": why}
 
     @api.tool(intent=AGENT_INTENT, listener=False)
     def handmouse_agent_stop() -> dict:
         """Stop the Hand Mouse agent now: typing ends at the next character and every key or button it holds is let go."""
         return stop_agent()
 
-    api.register_panel_rpc("agent_stop", lambda: stop_agent())
+    api.register_panel_rpc("agent_stop", lambda: stop_agent("Stop in the panel", cancel_chat=True))
+
+    # ---------- show on screen (guide) ----------
+
+    def show(kind: str = "point", target: str = "", text: str = "", x: float = -1, y: float = -1,
+             window: str = "", seconds: float = 20) -> dict:
+        kind = str(kind or "point").lower()
+        if kind == "clear":
+            board.clear_marks()
+            return {"ok": True, "cleared": True}
+        if kind not in ("point", "box", "note"):
+            return {"ok": False, "error": "kind is point, box, note or clear."}
+        if sys.platform != "win32":
+            return {"ok": False, "error": "Hand Mouse's agent shows things on Windows only."}
+        look = read_local("last_look.json")
+        els = []
+        if target:
+            found = eyes.find_window(window or (look or {}).get("title", ""))
+            if found:
+                els = uia.list_elements(found[0]).get("elements") or []
+        plan = act.plan_action("focus", target, "", "", x, y, elements=els, look=look, match=uia.match)
+        if not plan.get("ok"):
+            return plan
+        point, box = act.where(plan)
+        if point is None:
+            return {"ok": False, "error": "Name a control (target) or give x, y on the last look image."}
+        rect = box if (kind == "box" and box) else [point[0], point[1], 0, 0]
+        ensure_bar()
+        m = board.mark(kind if rect[2] else ("note" if kind == "note" else "point"), rect, text, seconds)
+        return {"ok": True, "shown": m, "on_screen": bar_up(),
+                "note": "" if bar_up() else "The on-screen bar is off or Hand Mouse isn't set up, so nothing is drawn."}
+
+    @api.tool(intent=AGENT_INTENT, listener=False)
+    def handmouse_agent_show(kind: str = "point", target: str = "", text: str = "", x: float = -1, y: float = -1,
+                             window: str = "", seconds: float = 20) -> dict:
+        """Guide the person on their screen without acting: kind point (a pulsing pointer), box (outline a control) or note (a label), at a control named in words (target) or x, y on the last handmouse_agent_look image; text = what to say there. kind clear removes them. Use it for 'show me where' questions."""
+        return show(kind, target, text, x, y, window, seconds)
+
+    api.register_panel_rpc("agent_show", lambda kind="point", target="", text="", x=-1, y=-1, window="", seconds=20:
+                           show(kind, target, text, x, y, window, seconds))
 
     # ---------- point and say ----------
 
@@ -273,6 +399,53 @@ def register_agent(api) -> None:
             data.put(CHAT_KEY, {"name": "Hand Mouse voice chat", "chat_id": cid})
         return cid
 
+    def chat_rows(cid: str) -> list[dict]:
+        out = api.call_tool("ducky_read_chat", {"conv_id": cid})
+        if isinstance(out, str):
+            out = json.loads(out)
+        return [r for r in (out or {}).get("messages") or [] if isinstance(r, dict)]
+
+    def follow(cid: str, rows: list[dict]) -> None:
+        """Speak and show what the chat's agent writes and does until it goes quiet."""
+        f = live.Follower()
+        f.start(rows)
+        token = object()
+        _RUN.update(follow=token, chat=cid)
+
+        def loop() -> None:
+            while _RUN["follow"] is token:
+                time.sleep(live.FOLLOW_POLL_S)
+                try:
+                    new = f.step(chat_rows(cid))
+                except Exception as exc:  # the chat is busy saving: try again next poll
+                    api.log(f"follow chat: {str(exc)[:160]}")
+                    continue
+                for kind, text in new:
+                    if kind == "say":
+                        board.say("ducky", text)
+                        if talk_back():
+                            speaker().say(text)
+                    elif board.snapshot()["state"] in ("thinking", "sending", "ready", "off"):
+                        board.set("thinking", line=text.rstrip("."))
+                if f.idle():
+                    break
+            if _RUN["follow"] is token:
+                _RUN["follow"] = None
+                if board.snapshot()["state"] in ("thinking", "sending"):
+                    board.set(board.base)
+
+        threading.Thread(target=loop, daemon=True, name="handmouse-agent-follow").start()
+
+    def lane(words: str, rows: list[dict]) -> dict:
+        """Ducky's own live voice lane: a quick spoken answer, or one line and the turn goes to the agent."""
+        try:
+            from backend.plugin_api import run_voice_lane
+            return run_voice_lane(words, recent=live.recent_pairs(rows), agent_running=bool(_RUN["follow"]),
+                                  work_status=str(board.snapshot().get("line") or ""),
+                                  model=str(setting("voice_model", "") or ""))
+        except Exception as exc:  # no voice model set up: the agent takes every turn
+            return {"ok": False, "action": "agent", "text": "", "error": str(exc)[:200]}
+
     def on_talk(pcm: bytes, p: dict) -> None:
         result = {"t": time.time()}
         try:
@@ -282,22 +455,43 @@ def register_agent(api) -> None:
                 raise RuntimeError("Too short: hold the talk key while you speak.")
             import base64
             from backend.voice.transcription import transcribe_audio
+            board.set("sending", line="Hearing you")
             heard = transcribe_audio(base64.b64encode(voice.wav_bytes(pcm)).decode("ascii"), "audio/wav")
             if not heard.get("ok"):
                 raise RuntimeError(heard.get("error") or "Speech to text failed.")
             words = str(heard.get("text") or "").strip()
             if not words:
                 raise RuntimeError("Heard nothing.")
+            board.say("you", words)
+            if live.is_stop(words):
+                stop_agent("you said stop", cancel_chat=True)
+                result.update(ok=True, stopped=True)
+                return
+            _RUN["stopped_at"] = 0.0  # talking again lifts an earlier Stop
+            STOP.clear()
             cid = str(_LISTEN.get("chat") or "") or voice_chat()
             if not cid:
                 raise RuntimeError("Couldn't open a chat for voice.")
+            rows = chat_rows(cid)
+            reply = lane(words, rows) if talk_back() else {"ok": False}
+            spoken = str(reply.get("text") or "").strip() if reply.get("ok") else ""
+            if spoken:
+                board.say("ducky", spoken)
+                speaker().say(spoken)
+            if reply.get("ok") and reply.get("action") == "answer" and spoken:
+                result.update(ok=True, chat_id=cid, answered=True)  # the voice model answered: no agent run
+                return
+            board.set("thinking", line="Working on it")
             api.call_tool("ducky_send_chat_message", {"conv_id": cid, "message": voice.compose_message(words, p),
                                                       "wait_for_reply": False})
+            follow(cid, rows)
             result.update(ok=True, chat_id=cid, pointed=voice.describe_pointed(p), seconds=round(len(pcm) / (voice.RATE * 2), 1))
         except Exception as exc:  # shown in the panel and status; never the words themselves
             result.update(ok=False, error=str(exc)[:300])
+            board.set(board.base if board.base != "off" else "ready", line=f"Didn't catch that: {str(exc)[:80]}")
             api.log(f"push to talk: {str(exc)[:200]}")
-        write_local("last_talk.json", result)
+        finally:
+            write_local("last_talk.json", result)
 
     def listen(on: bool = False, chat_id: str = "") -> dict:
         cur = _LISTEN["listener"]
@@ -323,11 +517,23 @@ def register_agent(api) -> None:
                 flag = root / "talking"
                 if state == "listening":
                     flag.write_text("1", encoding="utf-8")
+                    if _RUN["speaker"] is not None:
+                        _RUN["speaker"].hush()  # the person talks over it: stop speaking
+                    board.set("listening")
                 else:
                     flag.unlink(missing_ok=True)
+                    if state == "ready" and board.snapshot()["state"] == "listening":
+                        board.set("ready")
+                    elif state == "off":
+                        board.set("off")
 
-            _LISTEN["listener"] = voice.Listener(vks, on_talk, uia.element_at,
-                                                 held=(root / "talk_hold").exists, on_state=on_state).start()
+            hands_free = str(setting("talk_mode", "push")) == "hands_free"
+            _LISTEN["listener"] = voice.Listener(
+                vks, on_talk, uia.element_at, held=(root / "talk_hold").exists, on_state=on_state,
+                on_level=board.set_level, hands_free=hands_free,
+                muted=lambda: bool(_RUN["speaker"] is not None and _RUN["speaker"].busy)).start()
+            board.set("ready")
+            ensure_bar()
             getattr(api, "keep_alive", lambda _r: None)("push to talk")
         return {"ok": True, "listening": True, "talk_key": talk, "chat_id": _LISTEN["chat"] or "(Hand Mouse voice chat)",
                 "note": f"Hold {talk}, speak, let go. It turns itself off after {voice.IDLE_S // 60} idle minutes."}
@@ -395,6 +601,10 @@ def register_agent(api) -> None:
                 # ready = waiting for the talk key or gesture, listening = recording now, sending = to speech to text
                 "talk_state": lst.state if lst is not None and lst.alive() else "off",
                 "talk_since": lst.since if lst is not None else 0,
+                "talk_mode": str(setting("talk_mode", "push")),
+                "bar": bar_up(),
+                # what the on-screen bar shows: state, line, the conversation, pointers
+                "live": board.snapshot(),
                 "talk_key": str(_setting(api.plugin_id, "talk_key", "ctrl+alt+space")),
                 "last_talk": read_local("last_talk.json")}
 

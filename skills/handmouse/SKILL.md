@@ -37,5 +37,13 @@ The chat agent plans; these tools are its eyes and hands on this PC. Windows onl
   - `needs_confirmation` back: the action can't be undone (publish, delete, send, pay, passwords, destructive commands). Ask the person; call again with `confirmed=true` only on their yes.
   - In rehearse (or when the mode forbids the rung) it returns `would` and `note` instead of acting: tell the person what it would do.
 - `handmouse_agent_stop()`: stop now and let go of every held key and button.
+  - Back with `stopped: true` from `handmouse_agent_act`: the person pressed Stop (the bar's button, Esc twice, the panic key or said "stop"). Don't go on with the task; ask them what to do next.
+- `handmouse_agent_show(kind, target?, text?, x?, y?)`: guide without acting, for "show me where" questions. kind `point` (a pulsing pointer), `box` (outline a control) or `note` (a label), on a control named in words or x, y on the last look image; `clear` removes them.
+
+### What the person sees and hears
+
+- A bar at the top centre of the screen shows what the agent is doing (Listening, Thinking, Working: Clicking 'Build Verse', Paused, Stopped), the conversation, and a Stop button. A violet agent cursor glides to each target before it acts.
+- Voice turns ('Hand Mouse voice' chat) start with a `[Hand Mouse]` line about what the person pointed at. A quick spoken answer already came from Ducky's voice model; your replies are read aloud sentence by sentence, so write short plain sentences before each step ("Opening the build menu.").
+- Moving the mouse pauses an action; it carries on when the mouse is still. While the agent acts, the person's hand tracking steps aside.
 
 Tuning the feel: cursor shakes at rest → raise `smoothing`; cursor overshoots when the hand stops → lower `predict`; feels behind the hand → raise `predict`, lower `smoothing`; clicks miss → raise `pinch`; walking starts too easily in game mode → raise `stick_dead`. Low `fps` (under 25) means the camera or the light is the limit, not the settings.

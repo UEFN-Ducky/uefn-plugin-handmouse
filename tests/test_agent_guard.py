@@ -17,6 +17,21 @@ def test_took_over():
     assert not guard_win.took_over(None, (1, 1))
 
 
+def test_moving_the_mouse_pauses_then_resumes():
+    S, G = guard_win.STILL_S, guard_win.GIVE_UP_S
+    assert guard_win.pause_state(None, None, 5) == "go"  # nobody took over
+    assert guard_win.pause_state(10, 10, 10 + S / 2) == "wait"  # the person is moving it
+    assert guard_win.pause_state(10, 11, 11 + S) == "go"  # still long enough: carry on
+    assert guard_win.pause_state(10, 10 + G, 10 + G) == "give_up"  # kept the mouse too long
+
+
+def test_typing_uses_the_action_speed():
+    iw = FakeIW()
+    act.execute({"rung": "input", "intent": "type", "text": "hi", "target": "", "pace": 0.03}, hwnd=0, call_tool=None,
+                uia=None, iw=iw, parse_keys=None, stop=threading.Event(), dpi=NoDpi)
+    assert iw.pace == 0.03
+
+
 def test_panic_key_names():
     g = guard_win.Guard(threading.Event(), "pause")
     assert g.vk == 0x13
@@ -38,7 +53,10 @@ class FakeIW:
         self.sent.append(recs)
         return len(recs)
 
-    def type_text(self, text, stop):
+    TYPE_PAUSE_S = input_win.TYPE_PAUSE_S
+
+    def type_text(self, text, stop, pace=0):
+        self.pace = pace
         return len(input_win.plan_text(text))
 
 

@@ -86,6 +86,35 @@ def describe(plan: dict) -> str:
     return " ".join(p for p in (plan["intent"], what, at) if p)
 
 
+VERBS = {"click": "Clicking", "double_click": "Double-clicking", "right_click": "Right-clicking",
+         "type": "Typing into", "press": "Pressing", "scroll": "Scrolling", "focus": "Going to", "do": "Running"}
+
+
+def human(plan: dict) -> tuple[str, str]:
+    """(line, target) for the on-screen bar and agent cursor: ('Clicking Build Verse', 'Build Verse')."""
+    if plan.get("rung") == "tool":
+        words = str(plan.get("tool", "")).replace("workspace_", "").replace("_", " ")
+        return f"Running {words}".strip(), ""
+    target = str((plan.get("element") or {}).get("name") or plan.get("target") or "")
+    if plan.get("intent") == "press":
+        target = str(plan.get("keys") or target)
+    verb = VERBS.get(plan.get("intent"), "Doing")
+    if plan.get("intent") == "type" and not target:
+        verb = "Typing"
+    return f"{verb} {target}".strip(), target
+
+
+def where(plan: dict) -> tuple[list | None, list | None]:
+    """(point, box) on screen for the agent cursor and the target outline, or (None, None)."""
+    el = plan.get("element")
+    box = [int(el.get("x", 0)), int(el.get("y", 0)), int(el.get("w", 0)), int(el.get("h", 0))] if el else None
+    if plan.get("at"):
+        return [int(plan["at"][0]), int(plan["at"][1])], box
+    if box:
+        return [box[0] + box[2] // 2, box[1] + box[3] // 2], box
+    return None, None
+
+
 class _NoGuard:
     def moving(self):
         pass
@@ -128,7 +157,7 @@ def execute(plan: dict, *, hwnd: int, call_tool, uia, iw, parse_keys, stop, dpi,
         if intent == "type":
             if at:
                 move_send(iw.plan_click(at[0], at[1], vs), at)
-            n = iw.type_text(plan.get("text", ""), stop)
+            n = iw.type_text(plan.get("text", ""), stop, plan.get("pace", iw.TYPE_PAUSE_S))
             return {"ok": n == len(iw.plan_text(plan.get("text", ""))), "did": describe(plan), "typed": n}
         if intent == "scroll":
             try:
