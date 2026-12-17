@@ -42,5 +42,9 @@ def test_mac_setup_and_start_say_windows_only(tmp_path, monkeypatch):
 
 def test_mac_pid_check_uses_signal_zero(monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
+    # On a Windows test host os.kill(pid, 0) is CTRL_C_EVENT, which interrupts pytest itself.
+    sent = []
+    monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append((pid, sig)))
     assert hm._pid_alive(os.getpid()) is True
+    assert sent == [(os.getpid(), 0)]
     assert hm._pid_alive(0) is False
