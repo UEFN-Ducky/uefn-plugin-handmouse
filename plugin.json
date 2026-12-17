@@ -44,6 +44,21 @@
         "title": "Hand Mouse menu",
         "icon": "hand",
         "entry": "ui/menu.html"
+      },
+      {
+        "id": "agent",
+        "title": "Hand Mouse agent",
+        "icon": "hand",
+        "entry": "ui/agent.html"
+      }
+    ],
+    "header.buttons": [
+      {
+        "id": "agent",
+        "title": "Hand Mouse agent",
+        "icon": "hand",
+        "action": "panel:agent",
+        "order": 61
       }
     ],
     "header.menus": [

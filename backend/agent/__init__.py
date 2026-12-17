@@ -85,7 +85,14 @@ def register_agent(api) -> None:
         """Screenshot for the Hand Mouse agent: target '' = the window in front, part of a window title ('UEFN', 'Notepad'), or 'screen' for the primary monitor. Returns a PNG path, its size, scale and origin (image px × scale + origin = screen px) and a hash that stays equal while nothing changes."""
         return look(target, max_width)
 
-    api.register_panel_rpc("agent_look", lambda target="", max_width=1280: look(target, max_width))
+    def look_for_panel(target: str = "", max_width: int = 960) -> dict:
+        out = look(target, max_width)
+        if out.get("ok"):
+            out["url"] = getattr(api, "media_url", lambda _p: "")(out["path"])
+            out.pop("chat_view", None)
+        return out
+
+    api.register_panel_rpc("agent_look", lambda target="", max_width=960: look_for_panel(target, max_width))
 
     def elements(target: str = "", max_count: int = 300) -> dict:
         if sys.platform != "win32":
@@ -369,9 +376,13 @@ def register_agent(api) -> None:
 
     def status() -> dict:
         mode = modes.current_mode(data)
+        lst = _LISTEN["listener"]
         return {"ok": True, "mode": mode, "modes": list(modes.MODES),
-                "can_act": sys.platform == "win32",
-                "platform": sys.platform}
+                "can_act": sys.platform == "win32", "platform": sys.platform,
+                "allow_drive": _allow_drive(api.plugin_id),
+                "listening": bool(lst is not None and lst.alive()),
+                "talk_key": str(_setting(api.plugin_id, "talk_key", "ctrl+alt+space")),
+                "last_talk": read_local("last_talk.json")}
 
     @api.tool(intent=AGENT_INTENT, listener=False)
     def handmouse_agent_status() -> dict:

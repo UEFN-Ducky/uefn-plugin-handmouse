@@ -1,0 +1,177 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script src="../../_kit/ducky.js"></script>
+  <style>
+    [hidden] { display: none !important; }
+    body { margin: 0; }
+    .top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .top h1 { margin: 0; font-size: 18px; flex: 1; min-width: 160px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+    .shot { width: 100%; border-radius: var(--radius-sm); border: 1px solid var(--border); display: block; }
+    .steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; font-family: var(--font-mono); font-size: 12px; }
+    .line { font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
+    .hint { color: var(--muted); font-size: 12px; }
+    .bad { color: var(--red); }
+    .good { color: var(--green); }
+    .dk-btn:focus-visible, .dk-input:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+  </style>
+</head>
+<body data-live-view="agent:main">
+<div class="dk-page dk-stack">
+  <div class="top">
+    <h1>Hand Mouse agent</h1>
+    <div id="modeBox"></div>
+    <button class="dk-btn dk-btn--danger" id="stop" title="Stops typing at once and lets go of every held key">Stop</button>
+  </div>
+  <div class="hint" id="modeHint"></div>
+  <div class="dk-error" id="err" hidden><div class="dk-error__title">Something went wrong</div><div id="errText"></div></div>
+
+  <div class="grid">
+    <section class="dk-card dk-stack" data-live-id="talk">
+      <div class="dk-card__title">Talk</div>
+      <div id="talkBox"></div>
+      <div class="hint" id="talkHint"></div>
+      <div class="line" id="talkLast"></div>
+    </section>
+
+    <section class="dk-card dk-stack" data-live-id="pointing">
+      <div class="dk-card__title">Pointing at</div>
+      <div class="line" id="pointLine">Press the button with the cursor (or your hand) where you want.</div>
+      <div class="dk-row"><button class="dk-btn dk-btn--secondary" id="point">What am I pointing at?</button></div>
+    </section>
+
+    <section class="dk-card dk-stack" data-live-id="look">
+      <div class="dk-card__title">What the agent sees</div>
+      <div class="dk-row">
+        <input class="dk-input" id="lookTarget" placeholder="Window title part, or empty for the one in front" style="flex:1">
+        <button class="dk-btn dk-btn--secondary" id="look">Look</button>
+      </div>
+      <img class="shot" id="shot" alt="The agent's last screenshot" hidden>
+      <div class="hint" id="lookInfo"></div>
+    </section>
+
+    <section class="dk-card dk-stack" data-live-id="run">
+      <div class="dk-card__title">Last run</div>
+      <ol class="steps" id="steps"></ol>
+      <div class="dk-empty" id="noSteps"><div class="dk-empty__title">Nothing done yet</div>Steps the agent finishes in Assist or Drive show here.</div>
+      <div class="dk-row">
+        <input class="dk-input" id="recipeName" placeholder="Recipe name, e.g. Rebuild Verse" maxlength="80" style="flex:1">
+        <button class="dk-btn dk-btn--primary" id="save" disabled>Save as workflow</button>
+      </div>
+      <div class="hint" id="saveInfo"></div>
+    </section>
+  </div>
+</div>
+
+<script>
+  const CHANNEL = "uefn-plugin-ui";
+  function call(method, params = {}) {
+    const id = crypto.randomUUID();
+    return new Promise((resolve, reject) => {
+      function onMsg(ev) {
+        const d = ev.data;
+        if (!d || d.channel !== CHANNEL || d.id !== id) return;
+        window.removeEventListener("message", onMsg);
+        d.ok ? resolve(d.result) : reject(new Error(d.error || "bridge error"));
+      }
+      window.addEventListener("message", onMsg);
+      parent.postMessage({ channel: CHANNEL, id, method, params }, "*");
+    });
+  }
+  const rpc = (method, params = {}) => call("plugin.call", { method, params }).catch((e) => ({ ok: false, error: e.message }));
+  const $ = (id) => document.getElementById(id);
+  const MODE_HINT = {
+    rehearse: "Rehearse: the agent says what it would do and touches nothing.",
+    assist: "Assist: the agent acts through Ducky tools and app controls. Your pointer never moves.",
+    drive: "Drive: the agent may use the real mouse and keyboard. Move the mouse or press the panic key to stop it.",
+  };
+  let mode = null, talk = null, visible = true, timer = 0, state = {};
+
+  function showErr(msg) { $("err").hidden = !msg; $("errText").textContent = msg || ""; }
+
+  function render(st) {
+    state = st;
+    if (mode) mode.set(st.mode);
+    $("modeHint").textContent = MODE_HINT[st.mode] || "";
+    if (talk) talk.set(!!st.listening);
+    $("talkHint").textContent = st.can_act ? `Hold ${st.talk_key}, speak, let go. Change the key in Settings → Hand Mouse agent.` : "Push to talk works on Windows only.";
+    const lt = st.last_talk;
+    $("talkLast").className = "line " + (lt ? (lt.ok ? "good" : "bad") : "");
+    $("talkLast").textContent = !lt ? "" : lt.ok ? `Sent (${lt.seconds} s)${lt.pointed ? ", " + lt.pointed : ""}.` : `Last try: ${lt.error}`;
+  }
+
+  function renderRun(run) {
+    const steps = (run && run.steps) || [];
+    $("steps").replaceChildren(...steps.map((s) => { const li = document.createElement("li"); li.textContent = s.did || s.intent; return li; }));
+    $("noSteps").hidden = steps.length > 0;
+    $("save").disabled = !steps.length || !$("recipeName").value.trim();
+  }
+
+  async function refresh() {
+    const [st, run] = await Promise.all([rpc("agent_status"), rpc("agent_last_run")]);
+    if (st && st.ok) { render(st); showErr(""); } else showErr((st && st.error) || "Couldn't read the agent.");
+    if (run && run.ok) renderRun(run);
+  }
+
+  function schedule() { clearInterval(timer); if (visible) timer = setInterval(refresh, 3000); }
+
+  async function setMode(v) {
+    if (v === "drive") {
+      const ok = await call("ui.confirm", { title: "Drive mode", message: "The agent may move your real mouse and type with your keyboard. Moving the mouse or pressing the panic key stops it.", confirm: "Use Drive", danger: true }).catch(() => ({ confirmed: false }));
+      if (!ok.confirmed) { mode.set(state.mode); return; }
+    }
+    const r = await rpc("agent_mode", { mode: v });
+    if (!r.ok) { showErr(r.error); mode.set(r.mode || state.mode); } else { showErr(""); refresh(); }
+  }
+
+  window.addEventListener("DOMContentLoaded", () => {
+    mode = DuckyKit.segmented({ label: "Mode", value: "rehearse", onChange: setMode,
+      options: [{ value: "rehearse", label: "Rehearse" }, { value: "assist", label: "Assist" }, { value: "drive", label: "Drive" }] });
+    $("modeBox").append(mode.el);
+    talk = DuckyKit.toggle({ label: "Push to talk", value: false, onChange: async (v) => {
+      const r = await rpc("agent_listen", { on: v });
+      if (!r.ok) { showErr(r.error); talk.set(false); } else { showErr(""); refresh(); }
+    } });
+    $("talkBox").append(talk.el);
+
+    $("stop").addEventListener("click", async () => {
+      const r = await rpc("agent_stop");
+      $("modeHint").textContent = r.ok ? `Stopped${r.released && r.released.length ? ", let go of " + r.released.join(", ") : ""}.` : r.error;
+    });
+    $("point").addEventListener("click", async () => {
+      $("pointLine").textContent = "Reading…";
+      const r = await rpc("agent_pointed");
+      $("pointLine").textContent = r.ok ? r.line : r.error;
+    });
+    $("look").addEventListener("click", async () => {
+      $("lookInfo").textContent = "Looking…";
+      const r = await rpc("agent_look", { target: $("lookTarget").value.trim() });
+      if (!r.ok) { $("lookInfo").textContent = r.error; return; }
+      $("shot").hidden = !r.url;
+      if (r.url) $("shot").src = r.url + (r.url.includes("?") ? "&" : "?") + "h=" + r.hash;
+      $("lookInfo").textContent = `${r.title} · ${r.width}×${r.height} · scale ${r.scale}`;
+    });
+    $("recipeName").addEventListener("input", () => { $("save").disabled = !$("steps").children.length || !$("recipeName").value.trim(); });
+    $("save").addEventListener("click", async () => {
+      $("save").disabled = true;
+      const r = await rpc("agent_save_recipe", { name: $("recipeName").value.trim() });
+      $("saveInfo").className = "hint " + (r.ok ? "good" : "bad");
+      $("saveInfo").textContent = r.ok ? `Saved "${r.name}" with ${r.steps.length} steps in Workflows → Hand Mouse.` : r.error;
+      $("save").disabled = false;
+    });
+
+    window.addEventListener("message", (ev) => {
+      const d = ev.data;
+      if (!d || d.channel !== CHANNEL) return;
+      if (d.type === "panel.visibility") { visible = !!d.visible; schedule(); if (visible) refresh(); }
+      if (d.type === "plugin_scope_changed") refresh();
+    });
+    refresh();
+    schedule();
+  });
+</script>
+</body>
+</html>
