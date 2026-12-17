@@ -124,6 +124,12 @@ def _pid_alive(pid: int) -> bool:
         k.CloseHandle(h)
 
 
+def unload() -> None:
+    """Disable / update: the agent stops and lets go of any key or button it holds."""
+    from .agent import unload as agent_unload
+    agent_unload()
+
+
 def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9_-]+", "-", str(text or "").strip().lower()).strip("-")[:40]
 
@@ -925,3 +931,6 @@ def register(api) -> None:
     api.register_panel_rpc("cancel_record", lambda: cancel_record())
     api.register_panel_rpc("save_gesture", lambda gesture_id="", fields=None: save_gesture(gesture_id, fields))
     api.register_panel_rpc("delete_gesture", lambda gesture_id="": delete_gesture(gesture_id))
+
+    from .agent import register_agent
+    register_agent(api)

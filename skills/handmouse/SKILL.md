@@ -25,4 +25,17 @@ Built-in gestures: move the hand = move; quick thumb+index pinch = click, held p
 
 Game mode (`game_mode`, Ctrl+Alt+G): the stick hand is a thumbstick that holds direction keys, the look hand turns the camera with relative mouse movement, pinches on either hand are buttons. Set a game up: `handmouse_save_settings({"game_keys": {...}, "look_speed": 5})`, then `handmouse_profile("save", "<game>")`.
 
+## AI agent (3.0)
+
+The chat agent plans; these tools are its eyes and hands on this PC. Windows only.
+
+- `handmouse_agent_status()`: mode and whether the agent can act here.
+- `handmouse_agent_mode(mode?)`: '' reads it. `rehearse` (default: says what it would do, acts on nothing), `assist` (acts through Ducky tools and UI elements, never moves the pointer), `drive` (also real mouse and keyboard; needs "Allow Drive mode" in Settings → Hand Mouse agent). Switch only when the person asks.
+- `handmouse_agent_look(target?)`: screenshot of the window in front, a window by title part ('UEFN', 'Notepad') or 'screen'. Returns a PNG path, `scale` and `origin` (image px × scale + origin = screen px) and a `hash` that stays equal while nothing changes.
+- `handmouse_agent_elements(target?)`: the window's buttons, fields, tabs and menu items, one line each (`#id role 'name' (x,y,w,h)`). Password fields are listed, never read.
+- `handmouse_agent_act(intent, target?, text?, keys?, x?, y?, window?, confirmed?)`: one action. intent: click, double_click, right_click, type, press, scroll, focus, do. Describe the target in words ('the Build Verse button', 'search field'), or give x, y on the last look image. It tries a Ducky tool first (e.g. 'build verse' → `workspace_compile_verse`), then a UI element, then real input (Drive only).
+  - `needs_confirmation` back: the action can't be undone (publish, delete, send, pay, passwords, destructive commands). Ask the person; call again with `confirmed=true` only on their yes.
+  - In rehearse (or when the mode forbids the rung) it returns `would` and `note` instead of acting: tell the person what it would do.
+- `handmouse_agent_stop()`: stop now and let go of every held key and button.
+
 Tuning the feel: cursor shakes at rest → raise `smoothing`; cursor overshoots when the hand stops → lower `predict`; feels behind the hand → raise `predict`, lower `smoothing`; clicks miss → raise `pinch`; walking starts too easily in game mode → raise `stick_dead`. Low `fps` (under 25) means the camera or the light is the limit, not the settings.

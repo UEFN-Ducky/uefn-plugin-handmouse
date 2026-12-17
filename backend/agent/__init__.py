@@ -1,0 +1,237 @@
+"""Hand Mouse agent: the eyes, hands and ears the Ducky chat agent uses to act on this PC.
+
+There is no planner here. The chat agent plans; these tools see the screen, resolve a
+described target to a real action (a Ducky tool, a UI Automation element, or a pixel as
+the last resort) and act within the mode the person picked.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+from . import act, eyes, input_win, modes, safety, uefn_lane, uia
+
+AGENT_INTENT = r"\b(hand ?mouse|screen agent|voice control|point and say|click that|what is this)\b"
+ELEMENTS_FRESH_S = 60
+RUN_GAP_S = 300  # steps further apart than this start a new run (for recipes)
+STOP = threading.Event()  # set by stop / panic: typing ends at the next character
+
+
+def unload() -> None:
+    STOP.set()
+    if sys.platform == "win32":
+        input_win.release_all()
+
+
+def _parse_keys():
+    """Hand Mouse's own key parser ('ctrl+shift+t' -> virtual keys), shared with its gestures."""
+    from .. import parse_keys
+    return parse_keys
+
+
+def _allow_drive(plugin_id: str) -> bool:
+    try:
+        from frontend.ui_web.plugin_host_api import prefs_plugin_get
+        return bool((prefs_plugin_get(plugin_id) or {}).get("allow_drive", False))
+    except Exception:  # settings unreadable: Drive stays off
+        return False
+
+
+def register_agent(api) -> None:
+    data = api.data
+
+    def adir() -> Path:
+        # this PC only: screenshots never sync, whatever the plugin's data choice
+        p = Path(api.local_dir()) / "agent"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def write_local(name: str, value) -> None:
+        tmp = adir() / (name + ".tmp")
+        tmp.write_text(json.dumps(value), encoding="utf-8")
+        os.replace(tmp, adir() / name)
+
+    def look(target: str = "", max_width: int = eyes.MAX_W) -> dict:
+        try:
+            max_w = max(320, min(1920, int(max_width or eyes.MAX_W)))
+        except (TypeError, ValueError):
+            max_w = eyes.MAX_W
+        shot = eyes.capture(target, max_w)
+        if not shot.get("ok"):
+            return shot
+        path = adir() / "look.png"
+        path.write_bytes(shot.pop("png"))
+        meta = {**shot, "path": str(path), "t": time.time()}
+        write_local("last_look.json", meta)  # handmouse_agent_act maps image pixels back to the screen with it
+        return {**meta, "chat_view": {"title": f"Looked at: {shot['title'][:60]}", "media": [str(path)]},
+                "note": "Image pixels × scale + origin = screen pixels."}
+
+    @api.tool(intent=AGENT_INTENT, listener=False)
+    def handmouse_agent_look(target: str = "", max_width: int = 1280) -> dict:
+        """Screenshot for the Hand Mouse agent: target '' = the window in front, part of a window title ('UEFN', 'Notepad'), or 'screen' for the primary monitor. Returns a PNG path, its size, scale and origin (image px × scale + origin = screen px) and a hash that stays equal while nothing changes."""
+        return look(target, max_width)
+
+    api.register_panel_rpc("agent_look", lambda target="", max_width=1280: look(target, max_width))
+
+    def elements(target: str = "", max_count: int = 300) -> dict:
+        if sys.platform != "win32":
+            return {"ok": False, "error": "Hand Mouse's agent reads UI elements on Windows only."}
+        found = eyes.find_window(target)
+        if not found:
+            return {"ok": False, "error": f"No visible window matches {target!r}."}
+        hwnd, title = found
+        try:
+            cap = max(20, min(800, int(max_count or 300)))
+        except (TypeError, ValueError):
+            cap = 300
+        out = uia.list_elements(hwnd, cap)
+        if out.get("ok"):
+            write_local("last_elements.json", {"hwnd": hwnd, "title": title, "t": time.time(),
+                                               "elements": out["elements"]})
+            # compact rows for the model: #id role 'name' (x,y,w,h)
+            out["lines"] = [f"#{e['id']} {e['role']} '{e['name']}' ({e['x']},{e['y']},{e['w']},{e['h']})"
+                            + ("" if e.get("enabled", True) else " disabled") + (" password" if e.get("password") else "")
+                            for e in out["elements"]]
+            out.pop("elements")
+        return {**out, "title": title, "hwnd": hwnd}
+
+    @api.tool(intent=AGENT_INTENT, listener=False)
+    def handmouse_agent_elements(target: str = "", max_count: int = 300) -> dict:
+        """UI elements (buttons, fields, tabs, menu items) of a window for the Hand Mouse agent, one line each: '#id role name (x,y,w,h)' in screen pixels. target '' = the window in front, or part of its title. Password fields are listed but never read."""
+        return elements(target, max_count)
+
+    api.register_panel_rpc("agent_elements", lambda target="", max_count=300: elements(target, max_count))
+
+    def read_local(name: str, default=None):
+        try:
+            return json.loads((adir() / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return default
+
+    # ---------- mode ----------
+
+    def set_mode(mode: str = "") -> dict:
+        cur = modes.current_mode(data)
+        mode = str(mode or "").strip().lower()
+        if not mode:
+            return {"ok": True, "mode": cur, "allow_drive": _allow_drive(api.plugin_id)}
+        why = modes.check_switch(mode, _allow_drive(api.plugin_id))
+        if why:
+            return {"ok": False, "error": why, "mode": cur}
+        try:
+            data.put(modes.MODE_KEY, {"name": "Agent mode", "mode": mode})
+        except PermissionError as exc:
+            return {"ok": False, "error": str(exc), "mode": cur}
+        STOP.clear()
+        api.changeset.record(command="handmouse_agent_mode", kind="agent", ident="mode", facet="value",
+                             before={"mode": cur}, slot=f"{api.plugin_id}://agent/mode/value",
+                             inverse=[{"command": "handmouse_agent_mode", "params": {"mode": cur}}])
+        return {"ok": True, "mode": mode, "was": cur}
+
+    @api.tool(intent=AGENT_INTENT, listener=False)
+    def handmouse_agent_mode(mode: str = "") -> dict:
+        """Read or switch the Hand Mouse agent's mode. '' = just read it. rehearse: plans and shows, acts on nothing. assist: acts through Ducky tools and UI elements, never moves the pointer. drive: also the real mouse and keyboard (needs 'Allow Drive mode' in Settings → Hand Mouse agent). Switch only when the person asks."""
+        return set_mode(mode)
+
+    api.register_panel_rpc("agent_mode", lambda mode="": set_mode(mode))
+
+    # ---------- act ----------
+
+    def remember_step(plan: dict, did: str) -> None:
+        run = read_local("last_run.json", {}) or {}
+        now = time.time()
+        if now - float(run.get("t", 0)) > RUN_GAP_S:
+            run = {"started": now, "steps": []}
+        step = {"rung": plan["rung"], "intent": plan.get("intent"), "did": did, "target": plan.get("target", "")}
+        if plan["rung"] == "tool":
+            step.update(tool=plan["tool"], arguments=plan.get("arguments") or {})
+        elif plan.get("element"):
+            step.update(role=plan["element"].get("role"), name=plan["element"].get("name"))
+        elif plan.get("keys"):
+            step["keys"] = plan["keys"]
+        # ponytail: typed text is never kept (could be private); recipes re-ask the agent for it
+        run["steps"] = (run.get("steps") or [])[-49:] + [step]
+        run["t"] = now
+        write_local("last_run.json", run)
+
+    def do_act(intent: str = "", target: str = "", text: str = "", keys: str = "", x: float = -1, y: float = -1,
+               window: str = "", confirmed: bool = False) -> dict:
+        if not str(intent or "").strip() and not keys:
+            return {"ok": False, "error": "Say what to do: intent click | double_click | right_click | type | press | scroll | focus | do."}
+        mode = modes.current_mode(data)
+        look = read_local("last_look.json")
+        els, hwnd = [], 0
+        if sys.platform == "win32":
+            found = eyes.find_window(window or (look or {}).get("title", ""))
+            hwnd = found[0] if found else 0
+            cached = read_local("last_elements.json") or {}
+            if cached.get("hwnd") == hwnd and time.time() - float(cached.get("t", 0)) < ELEMENTS_FRESH_S:
+                els = cached.get("elements") or []
+            elif hwnd and target:
+                fresh = uia.list_elements(hwnd)
+                els = fresh.get("elements") or []
+                if fresh.get("ok"):
+                    write_local("last_elements.json", {"hwnd": hwnd, "title": found[1], "t": time.time(), "elements": els})
+        plan = act.plan_action(intent, target, text, keys, x, y, elements=els, look=look,
+                               route=uefn_lane.route, match=uia.match)
+        if not plan.get("ok"):
+            return plan
+        line = act.describe(plan)
+        reason = safety.needs_confirmation(intent, target, text, keys, tool=plan.get("tool", ""))
+        if mode == "rehearse" or not modes.allows(mode, plan["rung"]):
+            return {"ok": True, "done": False, "mode": mode, "would": line, "rung": plan["rung"],
+                    "at": plan.get("at"), "would_ask_first": reason, "note": modes.why_not(mode, plan["rung"])}
+        if reason and not confirmed:
+            return {"ok": False, "needs_confirmation": True, "would": line, "reason": reason,
+                    "note": f"This {reason}. Ask the person; call again with confirmed=true only if they say yes."}
+        if sys.platform != "win32" and plan["rung"] != "tool":
+            return {"ok": False, "error": "Hand Mouse's agent acts on Windows only."}
+        STOP.clear()
+        out = act.execute(plan, hwnd=hwnd, call_tool=api.call_tool, uia=uia, iw=input_win,
+                          parse_keys=_parse_keys(), stop=STOP, dpi=eyes._DpiAware)
+        if out.get("ok"):
+            remember_step(plan, line)
+        return {**out, "mode": mode, "rung": plan["rung"]}
+
+    @api.tool(intent=AGENT_INTENT, listener=False)
+    def handmouse_agent_act(intent: str = "", target: str = "", text: str = "", keys: str = "", x: float = -1,
+                            y: float = -1, window: str = "", confirmed: bool = False) -> dict:
+        """Do one thing on this PC through the Hand Mouse agent. intent: click | double_click | right_click | type (text) | press (keys like 'ctrl+s') | scroll (text = notches, + down) | focus | do (a named job like 'build verse'). target: what to act on in words ('the Build Verse button', 'search field'); or x, y on the last handmouse_agent_look image. It tries a Ducky tool first, then a UI element, then real input (Drive only). In rehearse mode it only says what it would do. If it returns needs_confirmation, ask the person and call again with confirmed=true only on their yes."""
+        return do_act(intent, target, text, keys, x, y, window, confirmed)
+
+    api.register_panel_rpc("agent_act", lambda intent="", target="", text="", keys="", x=-1, y=-1, window="",
+                           confirmed=False: do_act(intent, target, text, keys, x, y, window, confirmed))
+
+    def stop_agent() -> dict:
+        STOP.set()
+        released = input_win.release_all() if sys.platform == "win32" else []
+        return {"ok": True, "stopped": True, "released": released}
+
+    @api.tool(intent=AGENT_INTENT, listener=False)
+    def handmouse_agent_stop() -> dict:
+        """Stop the Hand Mouse agent now: typing ends at the next character and every key or button it holds is let go."""
+        return stop_agent()
+
+    api.register_panel_rpc("agent_stop", lambda: stop_agent())
+
+    def status() -> dict:
+        mode = modes.current_mode(data)
+        return {"ok": True, "mode": mode, "modes": list(modes.MODES),
+                "can_act": sys.platform == "win32",
+                "platform": sys.platform}
+
+    @api.tool(intent=AGENT_INTENT, listener=False)
+    def handmouse_agent_status() -> dict:
+        """Hand Mouse AI agent state: its mode (rehearse = plan only, assist = acts through apps without moving the pointer, drive = real mouse and keyboard) and whether it can act on this PC."""
+        return status()
+
+    @api.register_pipeline_node("handmouse.agent_status")
+    def node_agent_status(ctx: dict) -> dict:
+        return status()
+
+    api.register_panel_rpc("agent_status", lambda: status())

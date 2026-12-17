@@ -1,27 +1,33 @@
 {
   "id": "handmouse",
   "kind": "plugin",
-  "version": "2.1.3",
+  "version": "3.0.0",
   "label": "Hand Mouse",
-  "description": "Control the Windows cursor with your hand through the webcam: point to move, quick pinch to click, hold the pinch to drag, two fingers to scroll, pinch with both hands to resize, zoom and rotate (real two-finger touch), a game mode (one hand walks with WASD, the other aims the camera, every control re-bindable) and your own recorded gestures for clicks, hotkeys and held game keys. Works in Ducky, UEFN, games and every app.",
+  "description": "Control Windows with your hand and your voice. Webcam gestures: point to move, pinch to click, hold to drag, two fingers to scroll, two-hand touch, game mode and your own recorded gestures. AI agent (3.0): it sees the screen, hears you and acts in any app and in UEFN; point with your hand and say what to do. Rehearse mode shows the plan first and touches nothing.",
   "min_app_version": "1.0.0",
   "default_enabled": false,
-  "data_sharing": false,
+  "data_sharing": true,
+  "data_local": ["agent.local."],
   "secret_keys": [],
   "contributes": {
     "agent.tools": {
       "category": "handmouse",
-      "intent_pattern": "\\b(hand ?mouse|hand tracking|finger tracking|gestures?)\\b",
+      "intent_pattern": "\\b(hand ?mouse|hand tracking|finger tracking|gestures?|screen agent|voice control|point and say|click that|what is this)\\b",
       "plan_tools": [
         "handmouse_status",
-        "handmouse_gestures"
+        "handmouse_gestures",
+        "handmouse_agent_status",
+        "handmouse_agent_look",
+        "handmouse_agent_elements",
+        "handmouse_agent_mode"
       ],
       "destructive_tools": [
         "handmouse_setup",
         "handmouse_start",
         "handmouse_record_gesture",
         "handmouse_delete_gesture",
-        "handmouse_reset_phone_camera"
+        "handmouse_reset_phone_camera",
+        "handmouse_agent_act"
       ]
     },
     "ui.panels": [
@@ -46,6 +52,25 @@
         "ui": "panel:menu",
         "width": 260,
         "order": 60
+      }
+    ],
+    "settings.tabs": [
+      {"id": "HandMouseAgent", "label": "Hand Mouse agent", "icon": "hand", "ui": "sections"}
+    ],
+    "settings.sections": [
+      {
+        "tab": "HandMouseAgent",
+        "id": "agent",
+        "title": "AI agent",
+        "order": 10,
+        "description": "How the agent may act on this PC. It starts in Rehearse mode: it shows its plan and touches nothing.",
+        "properties": [
+          {"id": "panic_key", "type": "select", "label": "Panic key (stops the agent at once)", "default": "F12",
+           "options": [{"value": "F12", "label": "F12"}, {"value": "PAUSE", "label": "Pause / Break"}, {"value": "END", "label": "End"}]},
+          {"id": "talk_key", "type": "select", "label": "Hold to talk", "default": "ctrl+alt+space",
+           "options": [{"value": "ctrl+alt+space", "label": "Ctrl+Alt+Space"}, {"value": "ctrl+shift+space", "label": "Ctrl+Shift+Space"}, {"value": "f8", "label": "F8"}]},
+          {"id": "allow_drive", "type": "boolean", "label": "Allow Drive mode (the agent may use the real mouse and keyboard)", "default": false}
+        ]
       }
     ],
     "automations": {
@@ -105,6 +130,16 @@
           ]
         },
         {
+          "id": "handmouse.agent_status",
+          "label": "Hand Mouse agent status",
+          "group": "Hand Mouse",
+          "description": "The AI agent's mode (rehearse, assist or drive) and whether it can act on this PC.",
+          "outputs": [
+            {"id": "mode", "label": "Mode", "type": "string"},
+            {"id": "can_act", "label": "Can act here", "type": "boolean"}
+          ]
+        },
+        {
           "id": "handmouse.gestures",
           "label": "List Hand Mouse gestures",
           "group": "Hand Mouse",
@@ -123,6 +158,25 @@
         }
       ],
       "templates": [
+        {
+          "id": "handmouse-agent-status",
+          "label": "Check Hand Mouse agent",
+          "category": "Hand Mouse",
+          "description": "Chat start → Agent → Hand Mouse agent status → Finish.",
+          "graph": {
+            "nodes": [
+              {"id": "s", "type": "start.chat", "x": 0, "y": 0, "config": {}},
+              {"id": "a", "type": "pipeline.agent", "x": 200, "y": 0, "config": {}},
+              {"id": "n", "type": "handmouse.agent_status", "x": 400, "y": 0, "config": {}},
+              {"id": "f", "type": "pipeline.finish", "x": 600, "y": 0, "config": {}}
+            ],
+            "edges": [
+              {"source": "s", "target": "a", "kind": "main"},
+              {"source": "a", "target": "n", "kind": "main"},
+              {"source": "n", "target": "f", "kind": "main"}
+            ]
+          }
+        },
         {
           "id": "handmouse-status",
           "label": "Check Hand Mouse",
