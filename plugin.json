@@ -19,7 +19,9 @@
         "handmouse_agent_status",
         "handmouse_agent_look",
         "handmouse_agent_elements",
-        "handmouse_agent_mode"
+        "handmouse_agent_mode",
+        "handmouse_agent_pointed",
+        "handmouse_agent_last_run"
       ],
       "destructive_tools": [
         "handmouse_setup",
@@ -137,6 +139,23 @@
           "outputs": [
             {"id": "mode", "label": "Mode", "type": "string"},
             {"id": "can_act", "label": "Can act here", "type": "boolean"}
+          ]
+        },
+        {
+          "id": "handmouse.agent_step",
+          "label": "Hand Mouse agent step",
+          "group": "Hand Mouse",
+          "description": "Replay one agent step (a Ducky tool, a UI element or real input) in the agent's current mode. A step that can't be undone stops the workflow instead of running unattended.",
+          "config_fields": [
+            {"id": "intent", "label": "Intent (click, double_click, right_click, type, press, scroll, focus, do)", "type": "string"},
+            {"id": "target", "label": "Target in words", "type": "string"},
+            {"id": "text", "label": "Text to type / scroll notches", "type": "string"},
+            {"id": "keys", "label": "Keys (press)", "type": "string"},
+            {"id": "window", "label": "Window title part ('' = in front)", "type": "string"}
+          ],
+          "outputs": [
+            {"id": "done", "label": "Done", "type": "boolean"},
+            {"id": "result", "label": "Result", "type": "json"}
           ]
         },
         {

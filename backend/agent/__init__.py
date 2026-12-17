@@ -14,7 +14,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import act, eyes, guard_win, input_win, modes, safety, uefn_lane, uia, voice
+from . import act, eyes, guard_win, input_win, modes, recipes, safety, uefn_lane, uia, voice
 
 AGENT_INTENT = r"\b(hand ?mouse|screen agent|voice control|point and say|click that|what is this)\b"
 ELEMENTS_FRESH_S = 60
@@ -320,6 +320,52 @@ def register_agent(api) -> None:
         return listen(bool(on), chat_id)
 
     api.register_panel_rpc("agent_listen", lambda on=False, chat_id="": listen(bool(on), chat_id))
+
+    # ---------- recipes ----------
+
+    def last_run() -> dict:
+        run = read_local("last_run.json", {}) or {}
+        return {"ok": True, "steps": run.get("steps") or [], "started": run.get("started"), "t": run.get("t")}
+
+    def save_recipe(name: str = "") -> dict:
+        name = str(name or "").strip()[:80]
+        if not name:
+            return {"ok": False, "error": "Name the recipe, e.g. 'Rebuild Verse'."}
+        steps = last_run()["steps"]
+        if not steps:
+            return {"ok": False, "error": "No finished steps yet: act in Assist or Drive first."}
+        graph = recipes.run_to_graph(steps)
+        try:
+            saved = api.call_tool("save_workflow", {"name": name, "graph": graph, "folder": "Hand Mouse",
+                                                    "description": f"Hand Mouse recipe: {len(steps)} steps."})
+        except ValueError as exc:
+            return {"ok": False, "error": f"Couldn't save the workflow: {exc}"}
+        return {"ok": True, "name": name, "steps": [n["label"] for n in graph["nodes"] if n.get("label")],
+                "workflow": saved}
+
+    @api.tool(intent=AGENT_INTENT, listener=False)
+    def handmouse_agent_save_recipe(name: str = "") -> dict:
+        """Save the Hand Mouse agent's last run (its finished steps) as a Ducky workflow named `name` in the 'Hand Mouse' folder, to replay with no model call. Typed text is never saved: those steps get an empty text to fill in."""
+        return save_recipe(name)
+
+    @api.tool(intent=AGENT_INTENT, listener=False)
+    def handmouse_agent_last_run() -> dict:
+        """The Hand Mouse agent's last run: its finished steps (what was done, by tool, element or input), oldest first."""
+        return last_run()
+
+    api.register_panel_rpc("agent_last_run", lambda: last_run())
+    api.register_panel_rpc("agent_save_recipe", lambda name="": save_recipe(name))
+
+    @api.register_pipeline_node("handmouse.agent_step")
+    def node_agent_step(ctx: dict) -> dict:
+        cfg = ctx.get("config") or {}
+        if not str(cfg.get("intent") or "").strip():
+            return {"ok": False, "done": False, "error": "Set the step's intent (click, type, press...)."}
+        out = do_act(str(cfg.get("intent") or ""), str(cfg.get("target") or ""), str(cfg.get("text") or ""),
+                     str(cfg.get("keys") or ""), window=str(cfg.get("window") or ""))
+        if out.get("needs_confirmation"):  # never unattended: stop the recipe here
+            out = {**out, "ok": False, "error": f"Stopped: this step {out.get('reason')}; run it by hand."}
+        return {**out, "done": bool(out.get("ok") and out.get("done", True)), "result": out}
 
     def status() -> dict:
         mode = modes.current_mode(data)
