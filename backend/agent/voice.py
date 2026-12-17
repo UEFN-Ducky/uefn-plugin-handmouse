@@ -126,13 +126,24 @@ def cursor_and_window() -> dict:
 
 
 class Listener:
-    """Hold the talk keys -> record; let go -> on_talk(pcm, pointed). Ends on stop() or after IDLE_S."""
+    """Hold the talk keys (or a 'talk' hand gesture: held() true) -> record; let go -> on_talk(pcm, pointed).
+    Ends on stop() or after IDLE_S. state: ready | listening | sending, told to on_state as it changes."""
 
-    def __init__(self, vks: list[int], on_talk, element_at=None):
+    def __init__(self, vks: list[int], on_talk, element_at=None, held=None, on_state=None):
         self.vks, self.on_talk, self.element_at = vks, on_talk, element_at
+        self.held, self.on_state = held, on_state
+        self.state, self.since = "ready", time.time()
         self.stop_ev = threading.Event()
         self.last = time.monotonic()
         self.thread = threading.Thread(target=self._loop, daemon=True, name="handmouse-agent-ptt")
+
+    def _set(self, state: str) -> None:
+        self.state, self.since = state, time.time()
+        if self.on_state is not None:
+            try:
+                self.on_state(state)
+            except OSError:
+                pass  # an indicator file that couldn't be written never stops listening
 
     def start(self):
         if sys.platform != "win32":
@@ -147,9 +158,22 @@ class Listener:
         return self.thread.is_alive()
 
     def _down(self, key) -> bool:
-        return all(key(vk) & 0x8000 for vk in self.vks)
+        return all(key(vk) & 0x8000 for vk in self.vks) or bool(self.held and self.held())
+
+    def _send(self, pcm: bytes, pointed: dict) -> None:
+        try:
+            self.on_talk(pcm, pointed)
+        finally:
+            if self.state == "sending":
+                self._set("ready")
 
     def _loop(self):
+        try:
+            self._listen()
+        finally:
+            self._set("off")
+
+    def _listen(self):
         import ctypes
         key = ctypes.windll.user32.GetAsyncKeyState
         while not self.stop_ev.wait(POLL_S):
@@ -165,11 +189,13 @@ class Listener:
                 while self._down(key) and not self.stop_ev.wait(POLL_S):
                     pass
                 continue
+            self._set("listening")
             t0 = time.monotonic()
             while self._down(key) and time.monotonic() - t0 < MAX_TALK_S and not self.stop_ev.wait(POLL_S):
                 rec.pump()
             pcm = rec.stop()
+            self._set("sending")
             pointed = cursor_and_window()
             if self.element_at is not None:
                 pointed["element"] = self.element_at(pointed["x"], pointed["y"])
-            threading.Thread(target=self.on_talk, args=(pcm, pointed), daemon=True).start()
+            threading.Thread(target=self._send, args=(pcm, pointed), daemon=True).start()

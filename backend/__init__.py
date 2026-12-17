@@ -71,7 +71,8 @@ BUILTINS = ["move", "click", "drag", "right", "scroll", "palm", "pinch2"]
 GAME_KEYS = {"up": "w", "down": "s", "left": "a", "right": "d", "pinch": "space", "rpinch": "shift",
              "look_pinch": "lmb", "look_rpinch": "rmb"}
 MOUSE_BUTTONS = ("lmb", "rmb", "mmb")
-ACTIONS = ["none", "click", "double_click", "right_click", "middle_click", "scroll", "keys", "pause"]
+# talk: while the pose lasts the agent's push to talk records (when Push to talk is on)
+ACTIONS = ["none", "click", "double_click", "right_click", "middle_click", "scroll", "keys", "pause", "talk"]
 PACKAGES = ["mediapipe==0.10.14", "numpy<2", "opencv-contrib-python==4.10.0.84", "pygrabber==0.2"]
 # names in DirectShow order = the index OpenCV's CAP_DSHOW opens
 LIST_CAMERAS = ("import json\nfrom pygrabber.dshow_graph import FilterGraph\n"
@@ -485,6 +486,7 @@ def register(api) -> None:
                "ms": info.get("ms", 0) if run else 0, "out_hz": info.get("out_hz", 0) if run else 0,
                "match": info.get("match") if run else None, "record": info.get("record") if run else None,
                "events": info.get("events") or [], "last_record": read_json("record_last.json"),
+               "talking": F("talking").exists(),  # the agent's push to talk is recording now
                "settings": settings()}
         if run and info.get("warning"):
             out["warning"] = info["warning"]
@@ -569,13 +571,17 @@ def register(api) -> None:
         return {"ok": True, "restarted": restarted,
                 "note": "Phone camera service restarted. Keep the phone unlocked; the picture comes back within a few seconds."}
 
-    def preview() -> dict:
+    def preview(since: float = 0) -> dict:
+        """since: the t of the frame the caller already shows -> same=true and no image until a newer one."""
         p = F("preview.jpg")
         try:
-            if not running() or not p.exists() or time.time() - p.stat().st_mtime > 3:
+            t = p.stat().st_mtime if p.exists() else 0
+            if not running() or not t or time.time() - t > 3:
                 return {"ok": True, "image": ""}
-            return {"ok": True, "image": "data:image/jpeg;base64," + base64.b64encode(p.read_bytes()).decode()}
-        except OSError:
+            if since and t <= float(since):
+                return {"ok": True, "same": True, "t": t}
+            return {"ok": True, "t": t, "image": "data:image/jpeg;base64," + base64.b64encode(p.read_bytes()).decode()}
+        except (OSError, TypeError, ValueError):
             return {"ok": True, "image": ""}
 
     def save_settings(fields: dict | None = None) -> dict:
@@ -924,7 +930,7 @@ def register(api) -> None:
     api.register_panel_rpc("settings", lambda: {"ok": True, "settings": settings(), "defaults": clean({})})
     api.register_panel_rpc("profile", lambda action="list", name="", fields=None: profile(action, name, fields))
     api.register_panel_rpc("save_settings", lambda fields=None: save_settings(fields))
-    api.register_panel_rpc("preview", lambda: preview())
+    api.register_panel_rpc("preview", lambda since=0: preview(since))
     api.register_panel_rpc("gestures", lambda: list_gestures())
     api.register_panel_rpc("record_gesture", lambda name="", gesture_id="", seconds=2.0, action=None:
                            record_gesture(name, gesture_id, seconds, action))

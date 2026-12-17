@@ -1072,7 +1072,8 @@ class Overlay:
     """Click-through ring that follows the cursor and shows the mode."""
     KEY = "#010203"
     COLORS = {"move": "#38bdf8", "drag": "#22c55e", "scroll": "#f59e0b", "gesture": "#a855f7",
-              "recording": "#ef4444", "paused": "#9ca3af", "nohand": "#9ca3af", "touch": "#facc15"}
+              "recording": "#ef4444", "paused": "#9ca3af", "nohand": "#9ca3af", "touch": "#facc15",
+              "listening": "#f43f5e"}  # the agent's push to talk is recording
 
     def __init__(self, user32):
         import tkinter as tk
@@ -1105,7 +1106,7 @@ class Overlay:
         if mode != self.mode:
             col = self.COLORS.get(mode, self.COLORS["move"])
             self.c.itemconfig(self.ring, outline=col)
-            self.c.itemconfig(self.dot, fill=col if mode in ("drag", "recording") else self.KEY)
+            self.c.itemconfig(self.dot, fill=col if mode in ("drag", "recording", "listening") else self.KEY)
             self.mode = mode
         self.root.geometry(f"+{int(x) - 26}+{int(y) - 26}")
         self.root.update()
@@ -1204,14 +1205,23 @@ def main(folder, parent):
     def let_go_gesture():
         if held_gesture:
             try:
-                send_key(held_gesture["keys"], True)
-            except ValueError:
+                if held_gesture.get("talk"):
+                    os.remove(P("talk_hold"))
+                else:
+                    send_key(held_gesture["keys"], True)
+            except (ValueError, OSError):
                 pass
             held_gesture.clear()
 
     def run_action(g):
         a = g.get("action") or {}
         kind = a.get("type", "none")
+        if kind == "talk":  # the agent records while talk_hold exists (push to talk by hand)
+            let_go_gesture()
+            write_atomic(P("talk_hold"), "1")
+            held_gesture.update(id=g.get("id"), talk=True)
+            event(f"Gesture '{g.get('name', g.get('id'))}' -> talking to the agent")
+            return
         if kind == "keys" and a.get("hold"):
             let_go_gesture()
             send_key(a.get("keys", ""), False)
@@ -1235,6 +1245,10 @@ def main(folder, parent):
         label = {"keys": a.get("keys", "")}.get(kind, kind.replace("_", " "))
         event(f"Gesture '{g.get('name', g.get('id'))}' -> {label}")
 
+    try:
+        os.remove(P("talk_hold"))  # a crashed run may have left it: never start out talking
+    except OSError:
+        pass
     cfg = load_json(P("config.json"), {})
     cam_index = int(cfg.get("camera", 0))
     cam_name = str(cfg.get("camera_name") or f"Camera {cam_index}")
@@ -1565,12 +1579,12 @@ def main(folder, parent):
             elif overlay:
                 pt = ctypes.wintypes.POINT()
                 user32.GetCursorPos(ctypes.byref(pt))
-                overlay.show(pt.x, pt.y, mode)
+                overlay.show(pt.x, pt.y, "listening" if os.path.exists(P("talking")) else mode)
             frames += 1
             if now - fps_t >= 1.0:
                 hz, hz_ticks = (mover.ticks - hz_ticks) / (now - fps_t), mover.ticks
                 fps, frames, fps_t = frames / (now - fps_t), 0, now
-            if now - last_preview > 0.066:
+            if now - last_preview > 0.03:  # every camera frame at 30 fps: the panel shows it as it comes
                 on_pinch = float(cfg.get("pinch", 0.35)) * 1.4
                 click_busy = bool(two and click_pts is not None and (gest.down or gest.rdown or read_hand(click_pts)["pinch"] < on_pinch
                                            or read_hand(click_pts)["rpinch"] < on_pinch))

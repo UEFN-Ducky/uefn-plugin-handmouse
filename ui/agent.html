@@ -16,6 +16,15 @@
     .hint { color: var(--muted); font-size: 12px; }
     .bad { color: var(--red); }
     .good { color: var(--green); }
+    @keyframes pulse { 0%, 100% { opacity: 1 } 50% { opacity: .35 } }
+    .talkstate { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--radius-sm);
+      border: 1px solid var(--border); font-weight: 700; font-size: 15px; }
+    .talkstate i { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); flex: none; }
+    .talkstate.ready i { background: var(--green); }
+    .talkstate.listening { border-color: var(--red); color: var(--red); }
+    .talkstate.listening i { background: var(--red); animation: pulse 1s infinite; }
+    .talkstate.sending { border-color: var(--amber); }
+    .talkstate.sending i { background: var(--amber); animation: pulse .6s infinite; }
     .dk-btn:focus-visible, .dk-input:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
   </style>
 </head>
@@ -33,6 +42,7 @@
     <section class="dk-card dk-stack" data-live-id="talk">
       <div class="dk-card__title">Talk</div>
       <div id="talkBox"></div>
+      <div class="talkstate" id="talkState" role="status" aria-live="polite"><i></i><span id="talkStateText">Off</span></div>
       <div class="hint" id="talkHint"></div>
       <div class="line" id="talkLast"></div>
     </section>
@@ -97,7 +107,11 @@
     if (mode) mode.set(st.mode);
     $("modeHint").textContent = MODE_HINT[st.mode] || "";
     if (talk) talk.set(!!st.listening);
-    $("talkHint").textContent = st.can_act ? `Hold ${st.talk_key}, speak, let go. Change the key in Settings → Hand Mouse agent.` : "Push to talk works on Windows only.";
+    $("talkHint").textContent = st.can_act ? `Hold ${st.talk_key} (or a hand gesture set to "Talk to agent" in Hand Mouse), speak, let go. Change the key in Settings → Hand Mouse agent.` : "Push to talk works on Windows only.";
+    const ts = st.talk_state || "off", secs = Math.max(0, Date.now() / 1000 - (st.talk_since || 0)).toFixed(1);
+    $("talkState").className = "talkstate " + ts;
+    $("talkStateText").textContent = { off: "Off: turn Push to talk on", ready: `Ready: hold ${st.talk_key} or your talk gesture`,
+      listening: `Listening… ${secs} s`, sending: "Sending to the agent…" }[ts] || ts;
     const lt = st.last_talk;
     $("talkLast").className = "line " + (lt ? (lt.ok ? "good" : "bad") : "");
     $("talkLast").textContent = !lt ? "" : lt.ok ? `Sent (${lt.seconds} s)${lt.pointed ? ", " + lt.pointed : ""}.` : `Last try: ${lt.error}`;
@@ -110,13 +124,19 @@
     $("save").disabled = !steps.length || !$("recipeName").value.trim();
   }
 
+  let runAt = 0;
   async function refresh() {
-    const [st, run] = await Promise.all([rpc("agent_status"), rpc("agent_last_run")]);
+    const wantRun = Date.now() - runAt >= 3000;  // the run list every 3 s; the talk state every tick
+    const [st, run] = await Promise.all([rpc("agent_status"), wantRun ? rpc("agent_last_run") : null]);
     if (st && st.ok) { render(st); showErr(""); } else showErr((st && st.error) || "Couldn't read the agent.");
-    if (run && run.ok) renderRun(run);
+    if (run && run.ok) { renderRun(run); runAt = Date.now(); }
   }
 
-  function schedule() { clearInterval(timer); if (visible) timer = setInterval(refresh, 3000); }
+  // 4 times a second while push to talk is on (so "Listening" shows the moment you speak), else every 3 s
+  function schedule() {
+    clearTimeout(timer);
+    if (visible) timer = setTimeout(async () => { await refresh(); schedule(); }, state.listening ? 250 : 3000);
+  }
 
   async function setMode(v) {
     if (v === "drive") {
@@ -133,7 +153,7 @@
     $("modeBox").append(mode.el);
     talk = DuckyKit.toggle({ label: "Push to talk", value: false, onChange: async (v) => {
       const r = await rpc("agent_listen", { on: v });
-      if (!r.ok) { showErr(r.error); talk.set(false); } else { showErr(""); refresh(); }
+      if (!r.ok) { showErr(r.error); talk.set(false); } else { showErr(""); await refresh(); schedule(); }
     } });
     $("talkBox").append(talk.el);
 

@@ -29,6 +29,19 @@ def test_compose_message_keeps_words_and_adds_target():
     assert voice.compose_message("hello", None) == "hello"
 
 
+def test_listener_talk_gesture_and_states():
+    seen, got = [], []
+    hold = {"on": False}
+    lst = voice.Listener([0x11], lambda pcm, p: got.append(pcm), held=lambda: hold["on"], on_state=seen.append)
+    up = lambda vk: 0  # no key pressed
+    assert lst.state == "ready" and not lst._down(up)
+    hold["on"] = True  # a 'talk' hand gesture is held
+    assert lst._down(up)
+    lst._set("sending")
+    lst._send(b"pcm", {})
+    assert got == [b"pcm"] and lst.state == "ready" and seen == ["sending", "ready"]
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

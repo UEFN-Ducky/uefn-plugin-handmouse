@@ -316,14 +316,25 @@ def register_agent(api) -> None:
             return {"ok": False, "error": f"Talk key {talk!r}: {exc}"}
         _LISTEN["chat"] = str(chat_id or "")
         if cur is None or not cur.alive():
-            _LISTEN["listener"] = voice.Listener(vks, on_talk, uia.element_at).start()
+            root = adir().parent  # the hand tracker's folder: it holds talk_hold while a 'talk' gesture lasts
+
+            def on_state(state: str) -> None:
+                # 'talking' turns the cursor ring and the Hand Mouse panel into a listening sign
+                flag = root / "talking"
+                if state == "listening":
+                    flag.write_text("1", encoding="utf-8")
+                else:
+                    flag.unlink(missing_ok=True)
+
+            _LISTEN["listener"] = voice.Listener(vks, on_talk, uia.element_at,
+                                                 held=(root / "talk_hold").exists, on_state=on_state).start()
             getattr(api, "keep_alive", lambda _r: None)("push to talk")
         return {"ok": True, "listening": True, "talk_key": talk, "chat_id": _LISTEN["chat"] or "(Hand Mouse voice chat)",
                 "note": f"Hold {talk}, speak, let go. It turns itself off after {voice.IDLE_S // 60} idle minutes."}
 
     @api.tool(intent=AGENT_INTENT, listener=False)
     def handmouse_agent_listen(on: bool = False, chat_id: str = "") -> dict:
-        """Turn Hand Mouse push to talk on or off. While on: hold the talk key (Settings → Hand Mouse agent), speak, let go; the words and what the cursor or hand points at go to a Ducky chat (chat_id, or a 'Hand Mouse voice' chat it makes once). Uses Ducky's OpenAI speech to text."""
+        """Turn Hand Mouse push to talk on or off. While on: hold the talk key (Settings → Hand Mouse agent) or a hand gesture whose action is 'Talk to agent', speak, let go; the words and what the cursor or hand points at go to a Ducky chat (chat_id, or a 'Hand Mouse voice' chat it makes once). Uses Ducky's OpenAI speech to text."""
         return listen(bool(on), chat_id)
 
     api.register_panel_rpc("agent_listen", lambda on=False, chat_id="": listen(bool(on), chat_id))
@@ -381,6 +392,9 @@ def register_agent(api) -> None:
                 "can_act": sys.platform == "win32", "platform": sys.platform,
                 "allow_drive": _allow_drive(api.plugin_id),
                 "listening": bool(lst is not None and lst.alive()),
+                # ready = waiting for the talk key or gesture, listening = recording now, sending = to speech to text
+                "talk_state": lst.state if lst is not None and lst.alive() else "off",
+                "talk_since": lst.since if lst is not None else 0,
                 "talk_key": str(_setting(api.plugin_id, "talk_key", "ctrl+alt+space")),
                 "last_talk": read_local("last_talk.json")}
 

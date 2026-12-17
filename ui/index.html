@@ -261,6 +261,7 @@
     <button class="run" id="run" data-act="run" disabled><i id="runIcon"></i><span id="runLabel">Start</span></button>
     <div class="chip" id="chip" style="--c:var(--muted);--tc:var(--fg)"><i></i><span id="chipText">Loading…</span></div>
     <div class="fps" id="fps" hidden><i id="handDot"></i><span id="fpsText"></span></div>
+    <div class="fps" id="talkChip" role="status" title="The Hand Mouse agent is recording what you say" hidden><i style="background:var(--red);animation:pulse 1s infinite"></i><span style="color:var(--red);font-weight:700">Listening…</span></div>
     <div style="flex:1"></div>
     <button class="gamebtn" id="gameBtn" data-act="game" title="Ctrl+Alt+G toggles it anywhere">Game mode <small>Ctrl+Alt+G</small><span class="tog" id="gameTog"><span></span></span></button>
     <button class="gear" id="gear" data-act="settings" aria-label="Settings" title="Settings">
@@ -358,10 +359,11 @@
     ["palm", "palm", "Pause / resume", "Open palm for 1 s", "{P} hand: open palm for 1 s", "muted", "paused"],
     ["pinch2", "pinch", "Pinch both hands", "Needs Two hands on (Settings)", "Both pinch: spread = resize, twist = rotate, move = pan", "yellow", "touch"],
   ];
-  const ACTS = [["keys", "Keys"], ["click", "Click"], ["double_click", "Double click"], ["right_click", "Right click"], ["middle_click", "Middle click"], ["scroll", "Scroll"], ["pause", "Pause"], ["none", "None"]];
+  const ACTS = [["keys", "Keys"], ["click", "Click"], ["double_click", "Double click"], ["right_click", "Right click"], ["middle_click", "Middle click"], ["scroll", "Scroll"], ["pause", "Pause"], ["talk", "Talk to agent"], ["none", "None"]];
   const ACT_LABEL = Object.fromEntries(ACTS);
   const ACT_INFO = { click: ["Click", "Left click at the cursor"], double_click: ["Double click", "Two quick left clicks"], right_click: ["Right click", "Opens context menus"],
-    middle_click: ["Middle click", "Opens links in a new tab"], scroll: ["Scroll", "Scroll by a set amount"], pause: ["Pause", "Pause or resume Hand Mouse"], none: ["Nothing", "Just detect it"] };
+    middle_click: ["Middle click", "Opens links in a new tab"], scroll: ["Scroll", "Scroll by a set amount"], pause: ["Pause", "Pause or resume Hand Mouse"],
+     talk: ["Talk to agent", "Hold the pose and speak: the agent hears you (turn Push to talk on in the agent panel)"], none: ["Nothing", "Just detect it"] };
   const MODS = ["ctrl", "shift", "alt", "win"];
   const SPECIAL = {
     "Common": ["ctrl+tab", "ctrl+shift+tab", "alt+tab", "ctrl+w", "ctrl+z", "ctrl+c", "ctrl+v", "enter", "esc", "space"],
@@ -476,6 +478,7 @@
       $("runLabel").textContent = ready ? "Start" : s.setup === "working" ? `Setting up ${(s.setup_progress || {}).percent || 0}%` : "Set up first";
     }
     $("fps").hidden = !s.running;
+    $("talkChip").hidden = !s.talking;
     $("handDot").style.background = s.hand ? V("green") : V("muted");
     $("fpsText").textContent = `${handsText(s)} · ${Math.round(s.fps || 0)} fps${s.out_hz ? ` → ${s.out_hz} Hz` : ""}`;
     $("fps").title = `Camera: ${Math.round(s.fps || 0)} pictures a second. Cursor: updated ${s.out_hz || 0} times a second, ${s.ms || 0} ms after each picture.`;
@@ -1121,22 +1124,29 @@
   });
 
   // ---------- loop ----------
+  let frameT = 0, statusAt = 0;
   async function tick() {
     clearTimeout(timer);
     if (!visible) return;
-    const s = await rpc("status");
-    if (s.ok !== false) {
+    const run = !!(S && S.running), now = Date.now();
+    // the picture on every new frame, side by side with the full status, which comes four times a second
+    const wantS = !run || now - statusAt >= 250;
+    const [s, pv] = await Promise.all([wantS ? rpc("status") : null, run ? rpc("preview", { since: frameT }) : null]);
+    if (pv && pv.ok !== false && !pv.same) { image = pv.image || ""; frameT = pv.t || 0; }
+    if (!s && pv && image) { const img = $("cam"); if (img.src !== image) img.src = image; }
+    if (s && s.ok !== false) {
+      statusAt = now;
       const prev = S;
       S = s;
       if (!SET) SET = s.settings;
-      image = s.running ? ((await rpc("preview")).image || "") : "";
+      if (!s.running) { image = ""; frameT = 0; }
       await checkRecordDone(s);
       const recNow = !!s.record;
       // rebuild the rail only when something it shows changed shape
       if (!prev || prev.running !== s.running || prev.setup !== s.setup || recNow !== recWas || modeKey(prev) !== modeKey(s) && panel === null) { recWas = recNow; renderRail(); }
       renderTop(); renderStage(); updateLive();
     }
-    timer = setTimeout(tick, S && S.running ? 80 : S && S.setup === "working" ? 250 : 2000);
+    timer = setTimeout(tick, S && S.running ? 25 : S && S.setup === "working" ? 250 : 2000);
   }
   window.addEventListener("message", (ev) => {
     const e = ev.data && ev.data.channel === CHANNEL ? ev.data.event : null;
