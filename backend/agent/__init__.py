@@ -14,16 +14,20 @@ import threading
 import time
 from pathlib import Path
 
-from . import act, eyes, guard_win, input_win, modes, safety, uefn_lane, uia
+from . import act, eyes, guard_win, input_win, modes, safety, uefn_lane, uia, voice
 
 AGENT_INTENT = r"\b(hand ?mouse|screen agent|voice control|point and say|click that|what is this)\b"
 ELEMENTS_FRESH_S = 60
 RUN_GAP_S = 300  # steps further apart than this start a new run (for recipes)
 STOP = threading.Event()  # set by stop / panic: typing ends at the next character
+_LISTEN: dict = {"listener": None}  # push to talk, only while turned on
+CHAT_KEY = "agent.local.chat"
 
 
 def unload() -> None:
     STOP.set()
+    if _LISTEN["listener"] is not None:
+        _LISTEN["listener"].stop()
     if sys.platform == "win32":
         input_win.release_all()
 
@@ -232,6 +236,90 @@ def register_agent(api) -> None:
         return stop_agent()
 
     api.register_panel_rpc("agent_stop", lambda: stop_agent())
+
+    # ---------- point and say ----------
+
+    def pointed() -> dict:
+        if sys.platform != "win32":
+            return {"ok": False, "error": "Hand Mouse's agent is on Windows only."}
+        p = voice.cursor_and_window()
+        p["element"] = uia.element_at(p["x"], p["y"])
+        return {"ok": True, **p, "line": voice.describe_pointed(p)}
+
+    @api.tool(intent=AGENT_INTENT, listener=False)
+    def handmouse_agent_pointed() -> dict:
+        """What the person is pointing at right now with the cursor or their hand (Hand Mouse): screen point, window title and the UI element under it. Use it for 'click that' / 'what is this'."""
+        return pointed()
+
+    api.register_panel_rpc("agent_pointed", lambda: pointed())
+
+    # ---------- push to talk ----------
+
+    def voice_chat() -> str:
+        doc = data.get(CHAT_KEY) or {}
+        cid = str(doc.get("chat_id") or "") if isinstance(doc, dict) else ""
+        if cid:
+            return cid
+        made = api.call_tool("ducky_create_chat", {"title": "Hand Mouse voice"}) or {}
+        cid = str(made.get("id") or made.get("chat_id") or made.get("conv_id") or "")
+        if cid:
+            data.put(CHAT_KEY, {"name": "Hand Mouse voice chat", "chat_id": cid})
+        return cid
+
+    def on_talk(pcm: bytes, p: dict) -> None:
+        result = {"t": time.time()}
+        try:
+            if p.get("error"):
+                raise RuntimeError(p["error"])
+            if len(pcm) < voice.RATE * 2 // 4:  # under a quarter second: a tap, not speech
+                raise RuntimeError("Too short: hold the talk key while you speak.")
+            import base64
+            from backend.voice.transcription import transcribe_audio
+            heard = transcribe_audio(base64.b64encode(voice.wav_bytes(pcm)).decode("ascii"), "audio/wav")
+            if not heard.get("ok"):
+                raise RuntimeError(heard.get("error") or "Speech to text failed.")
+            words = str(heard.get("text") or "").strip()
+            if not words:
+                raise RuntimeError("Heard nothing.")
+            cid = str(_LISTEN.get("chat") or "") or voice_chat()
+            if not cid:
+                raise RuntimeError("Couldn't open a chat for voice.")
+            api.call_tool("ducky_send_chat_message", {"conv_id": cid, "message": voice.compose_message(words, p),
+                                                      "wait_for_reply": False})
+            result.update(ok=True, chat_id=cid, pointed=voice.describe_pointed(p), seconds=round(len(pcm) / (voice.RATE * 2), 1))
+        except Exception as exc:  # shown in the panel and status; never the words themselves
+            result.update(ok=False, error=str(exc)[:300])
+            api.log(f"push to talk: {str(exc)[:200]}")
+        write_local("last_talk.json", result)
+
+    def listen(on: bool = False, chat_id: str = "") -> dict:
+        cur = _LISTEN["listener"]
+        if not on:
+            if cur is not None:
+                cur.stop()
+                _LISTEN["listener"] = None
+                getattr(api, "release", lambda: None)()
+            return {"ok": True, "listening": False}
+        if sys.platform != "win32":
+            return {"ok": False, "error": "Push to talk is on Windows only."}
+        talk = str(_setting(api.plugin_id, "talk_key", "ctrl+alt+space"))
+        try:
+            vks = _parse_keys()(talk)
+        except ValueError as exc:
+            return {"ok": False, "error": f"Talk key {talk!r}: {exc}"}
+        _LISTEN["chat"] = str(chat_id or "")
+        if cur is None or not cur.alive():
+            _LISTEN["listener"] = voice.Listener(vks, on_talk, uia.element_at).start()
+            getattr(api, "keep_alive", lambda _r: None)("push to talk")
+        return {"ok": True, "listening": True, "talk_key": talk, "chat_id": _LISTEN["chat"] or "(Hand Mouse voice chat)",
+                "note": f"Hold {talk}, speak, let go. It turns itself off after {voice.IDLE_S // 60} idle minutes."}
+
+    @api.tool(intent=AGENT_INTENT, listener=False)
+    def handmouse_agent_listen(on: bool = False, chat_id: str = "") -> dict:
+        """Turn Hand Mouse push to talk on or off. While on: hold the talk key (Settings → Hand Mouse agent), speak, let go; the words and what the cursor or hand points at go to a Ducky chat (chat_id, or a 'Hand Mouse voice' chat it makes once). Uses Ducky's OpenAI speech to text."""
+        return listen(bool(on), chat_id)
+
+    api.register_panel_rpc("agent_listen", lambda on=False, chat_id="": listen(bool(on), chat_id))
 
     def status() -> dict:
         mode = modes.current_mode(data)

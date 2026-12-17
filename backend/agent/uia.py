@@ -91,6 +91,28 @@ if ($done) { ConvertTo-Json @{ ok = $true; did = $done } -Compress } else { Conv
 """
 
 
+_PS_AT_POINT = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+Add-Type -Namespace HM -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern System.IntPtr SetThreadDpiAwarenessContext(System.IntPtr c);'
+[void][HM.Dpi]::SetThreadDpiAwarenessContext([System.IntPtr](-4))
+$args0 = $env:HANDMOUSE_UIA_ARGS | ConvertFrom-Json
+$e = [System.Windows.Automation.AutomationElement]::FromPoint((New-Object System.Windows.Point($args0.x, $args0.y)))
+$c = $e.Current; $r = $c.BoundingRectangle
+ConvertTo-Json -Compress @{ role = ($c.ControlType.ProgrammaticName -replace 'ControlType.',''); name = $(if ($c.IsPassword) { '' } else { $c.Name });
+  x = [int]$r.X; y = [int]$r.Y; w = [int]$r.Width; h = [int]$r.Height; password = [bool]$c.IsPassword }
+"""
+
+
+def element_at(x: int, y: int) -> dict | None:
+    """The UI element under a screen point (name withheld for password fields), or None."""
+    try:
+        out = _run_ps(_PS_AT_POINT, {"x": int(x), "y": int(y)}, timeout=10)
+    except (RuntimeError, subprocess.TimeoutExpired, ValueError):
+        return None
+    return out if isinstance(out, dict) else None
+
+
 def _run_ps(script: str, args: dict, timeout: float = 20) -> object:
     if sys.platform != "win32":
         raise RuntimeError("UI Automation is on Windows only.")
