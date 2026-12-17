@@ -82,8 +82,8 @@ def describe(plan: dict) -> str:
         el = plan["element"]
         return f"{plan['verb']} {el.get('role')} '{el.get('name')}'" + (" with text" if plan.get("text") else "")
     what = plan.get("keys") or (f"'{plan['element']['name']}'" if plan.get("element") else "")
-    at = f" at {plan['at'][0]},{plan['at'][1]}" if plan.get("at") else ""
-    return f"{plan['intent']} {what}{at}".strip()
+    at = f"at {plan['at'][0]},{plan['at'][1]}" if plan.get("at") else ""
+    return " ".join(p for p in (plan["intent"], what, at) if p)
 
 
 class _NoGuard:

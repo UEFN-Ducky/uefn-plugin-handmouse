@@ -86,6 +86,7 @@ def test_safety():
 def test_describe():
     assert act.describe(plan(intent="click", target="Play button")) == "invoke Button 'Play'"
     assert act.describe(plan(keys="ctrl+s")) == "press ctrl+s"
+    assert act.describe(plan(intent="click", x=10, y=20)) == "click at 120,90"
 
 
 if __name__ == "__main__":
