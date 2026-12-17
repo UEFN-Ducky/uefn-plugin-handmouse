@@ -86,8 +86,24 @@ def describe(plan: dict) -> str:
     return f"{plan['intent']} {what}{at}".strip()
 
 
-def execute(plan: dict, *, hwnd: int, call_tool, uia, iw, parse_keys, stop, dpi) -> dict:
-    """Carry out a plan the mode allows. Returns {ok, did, ...}."""
+class _NoGuard:
+    def moving(self):
+        pass
+
+    def expect(self, x, y):
+        pass
+
+
+def execute(plan: dict, *, hwnd: int, call_tool, uia, iw, parse_keys, stop, dpi, guard=None) -> dict:
+    """Carry out a plan the mode allows. Returns {ok, did, ...}. guard watches for the panic key and takeover."""
+    guard = guard or _NoGuard()
+
+    def move_send(recs, at):
+        guard.moving()
+        sent = iw.send(recs)
+        guard.expect(at[0], at[1])
+        return sent
+
     rung = plan["rung"]
     if rung == "tool":
         try:
@@ -111,17 +127,20 @@ def execute(plan: dict, *, hwnd: int, call_tool, uia, iw, parse_keys, stop, dpi)
         at = plan.get("at")
         if intent == "type":
             if at:
-                iw.send(iw.plan_click(at[0], at[1], vs))
+                move_send(iw.plan_click(at[0], at[1], vs), at)
             n = iw.type_text(plan.get("text", ""), stop)
             return {"ok": n == len(iw.plan_text(plan.get("text", ""))), "did": describe(plan), "typed": n}
         if intent == "scroll":
-            notches = int(float(plan.get("text") or 3))
-            x, y = at or [vs[0] + vs[2] // 2, vs[1] + vs[3] // 2]
-            recs = iw.plan_scroll(x, y, notches, vs)
+            try:
+                notches = int(float(plan.get("text") or 3))
+            except ValueError:
+                return {"ok": False, "error": "scroll text is the number of notches, e.g. '3' or '-3'."}
+            at = at or [vs[0] + vs[2] // 2, vs[1] + vs[3] // 2]
+            recs = iw.plan_scroll(at[0], at[1], notches, vs)
         elif not at:
             return {"ok": False, "error": "No point to act on."}
         else:
             button = "right" if intent == "right_click" else "left"
             recs = iw.plan_click(at[0], at[1], vs, button, 2 if intent == "double_click" else 1)
-        sent = iw.send(recs)
+        sent = move_send(recs, at)
         return {"ok": sent == len(recs), "did": describe(plan)}

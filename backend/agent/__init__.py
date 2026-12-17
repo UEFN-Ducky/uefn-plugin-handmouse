@@ -14,7 +14,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import act, eyes, input_win, modes, safety, uefn_lane, uia
+from . import act, eyes, guard_win, input_win, modes, safety, uefn_lane, uia
 
 AGENT_INTENT = r"\b(hand ?mouse|screen agent|voice control|point and say|click that|what is this)\b"
 ELEMENTS_FRESH_S = 60
@@ -34,12 +34,17 @@ def _parse_keys():
     return parse_keys
 
 
-def _allow_drive(plugin_id: str) -> bool:
+def _setting(plugin_id: str, key: str, default):
     try:
         from frontend.ui_web.plugin_host_api import prefs_plugin_get
-        return bool((prefs_plugin_get(plugin_id) or {}).get("allow_drive", False))
-    except Exception:  # settings unreadable: Drive stays off
-        return False
+        value = (prefs_plugin_get(plugin_id) or {}).get(key)
+    except Exception:  # settings unreadable: the safe default
+        return default
+    return default if value in (None, "") else value
+
+
+def _allow_drive(plugin_id: str) -> bool:
+    return bool(_setting(plugin_id, "allow_drive", False))
 
 
 def register_agent(api) -> None:
@@ -192,8 +197,17 @@ def register_agent(api) -> None:
         if sys.platform != "win32" and plan["rung"] != "tool":
             return {"ok": False, "error": "Hand Mouse's agent acts on Windows only."}
         STOP.clear()
-        out = act.execute(plan, hwnd=hwnd, call_tool=api.call_tool, uia=uia, iw=input_win,
-                          parse_keys=_parse_keys(), stop=STOP, dpi=eyes._DpiAware)
+        run = dict(hwnd=hwnd, call_tool=api.call_tool, uia=uia, iw=input_win, parse_keys=_parse_keys(),
+                   stop=STOP, dpi=eyes._DpiAware)
+        if plan["rung"] == "input":
+            with guard_win.Guard(STOP, _setting(api.plugin_id, "panic_key", "F12")) as g:
+                out = act.execute(plan, guard=g, **run)
+            if g.reason:
+                released = input_win.release_all()
+                return {"ok": False, "stopped": g.reason, "released": released, "mode": mode,
+                        "note": f"Stopped: {g.reason}. Ask the person before trying again."}
+        else:
+            out = act.execute(plan, **run)
         if out.get("ok"):
             remember_step(plan, line)
         return {**out, "mode": mode, "rung": plan["rung"]}
