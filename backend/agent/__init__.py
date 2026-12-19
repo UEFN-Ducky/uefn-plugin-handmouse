@@ -194,9 +194,49 @@ def register_agent(api) -> None:
                              inverse=[{"command": "handmouse_agent_mode", "params": {"mode": cur}}])
         return {"ok": True, "mode": mode, "was": cur}
 
+    # ---------- the agent's settings (its own Settings card, not the app's Settings) ----------
+
+    def listening() -> bool:
+        cur = _LISTEN["listener"]
+        return cur is not None and cur.alive()
+
+    def agent_settings(patch=None) -> dict:
+        try:
+            from frontend.ui_web.plugin_host_api import prefs_plugin_get, prefs_plugin_set
+        except ImportError as exc:
+            return {"ok": False, "error": f"Settings can't be read here: {exc}"}
+        changes, why = modes.clean_prefs(patch)
+        if why:
+            return {"ok": False, "error": why}
+        prefs = prefs_plugin_get(api.plugin_id)
+        if changes:
+            prefs.update(changes)
+            prefs_plugin_set(api.plugin_id, prefs)  # the whole slot: every other key kept
+            if changes.get("allow_drive") is False and modes.current_mode(data) == "drive":
+                data.put(modes.MODE_KEY, {"name": "Agent mode", "mode": "assist"})  # Drive turned off under it
+            if _RUN["overlay"] is not None and ({"panic_key", "show_bar"} & changes.keys()):
+                _RUN["overlay"].stop()
+                _RUN["overlay"] = None  # rebuilt with the new panic key on the next bar
+                if listening():
+                    ensure_bar()
+            if listening() and ({"talk_key", "talk_mode"} & changes.keys()):
+                chat = _LISTEN.get("chat", "")
+                listen(False)
+                listen(True, chat)  # the new key or way of talking, now
+        return {"ok": True, "settings": {k: prefs.get(k, d) if prefs.get(k) not in (None, "") else d
+                                         for k, d in modes.PREFS.items()},
+                "mode": modes.current_mode(data)}
+
+    @api.tool(intent=AGENT_INTENT, listener=False)
+    def handmouse_agent_settings(changes: dict | None = None) -> dict:
+        """Read the Hand Mouse agent's settings, or change some: panic_key (F12, PAUSE, END), talk_key (ctrl+alt+space, ctrl+shift+space, f8), allow_drive (bool), action_speed (deliberate, balanced, fast), talk_mode (push, hands_free), talk_back (bool), show_bar (bool), voice (Windows voice name, '' = default). Change allow_drive only when the person asks."""
+        return agent_settings(changes)
+
+    api.register_panel_rpc("agent_settings", lambda patch=None: agent_settings(patch))
+
     @api.tool(intent=AGENT_INTENT, listener=False)
     def handmouse_agent_mode(mode: str = "") -> dict:
-        """Read or switch the Hand Mouse agent's mode. '' = just read it. rehearse: plans and shows, acts on nothing. assist: acts through Ducky tools and UI elements, never moves the pointer. drive: also the real mouse and keyboard (needs 'Allow Drive mode' in Settings → Hand Mouse agent). Switch only when the person asks."""
+        """Read or switch the Hand Mouse agent's mode. '' = just read it. rehearse: plans and shows, acts on nothing. assist: acts through Ducky tools and UI elements, never moves the pointer. drive: also the real mouse and keyboard (needs 'Allow Drive mode' in the agent's Settings). Switch only when the person asks."""
         return set_mode(mode)
 
     api.register_panel_rpc("agent_mode", lambda mode="": set_mode(mode))
@@ -546,7 +586,7 @@ def register_agent(api) -> None:
 
     @api.tool(intent=AGENT_INTENT, listener=False)
     def handmouse_agent_listen(on: bool = False, chat_id: str = "") -> dict:
-        """Turn Hand Mouse push to talk on or off. While on: hold the talk key (Settings → Hand Mouse agent) or a hand gesture whose action is 'Talk to agent', speak, let go; the words and what the cursor or hand points at go to a Ducky chat (chat_id, or a 'Hand Mouse voice' chat it makes once). Uses Ducky's speech to text (Settings → Voice: offline Whisper or OpenAI, no key needed for offline)."""
+        """Turn Hand Mouse push to talk on or off. While on: hold the talk key (the agent's Settings) or a hand gesture whose action is 'Talk to agent', speak, let go; the words and what the cursor or hand points at go to a Ducky chat (chat_id, or a 'Hand Mouse voice' chat it makes once). Uses Ducky's speech to text (Settings → Voice: offline Whisper or OpenAI, no key needed for offline)."""
         return listen(bool(on), chat_id)
 
     api.register_panel_rpc("agent_listen", lambda on=False, chat_id="": listen(bool(on), chat_id))

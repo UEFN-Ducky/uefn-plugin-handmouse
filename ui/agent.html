@@ -92,6 +92,13 @@
       </div>
       <div class="hint" id="saveInfo"></div>
     </section>
+
+    <section class="dk-card dk-stack" data-live-id="settings">
+      <div class="dk-card__title">Settings</div>
+      <div class="dk-stack" id="setBox"></div>
+      <label class="hint" for="voice">Windows voice (empty = the default one)</label>
+      <input class="dk-input" id="voice" maxlength="100" placeholder="e.g. Microsoft Aria">
+    </section>
   </div>
 </div>
 
@@ -126,7 +133,7 @@
     if (mode) mode.set(st.mode);
     $("modeHint").textContent = MODE_HINT[st.mode] || "";
     if (talk) talk.set(!!st.listening);
-    $("talkHint").textContent = st.can_act ? `Hold ${st.talk_key} (or a hand gesture set to "Talk to agent" in Hand Mouse), speak, let go. Change the key in Settings → Hand Mouse agent.` : "Push to talk works on Windows only.";
+    $("talkHint").textContent = st.can_act ? `Hold ${st.talk_key} (or a hand gesture set to "Talk to agent" in Hand Mouse), speak, let go. Change the key under Settings below.` : "Push to talk works on Windows only.";
     // the agent's live state (the same as the on-screen bar) wins over the mic's own state
     const lv = st.live || {}, busy = lv.state && !["off", "ready"].includes(lv.state);
     const ts = busy ? lv.state : (st.talk_state || "off");
@@ -179,10 +186,59 @@
     if (visible) timer = setTimeout(async () => { await refresh(); schedule(); }, state.listening || live ? 250 : 3000);
   }
 
+  const okDrive = () => call("ui.confirm", { title: "Drive mode", message: "The agent may move your real mouse and type with your keyboard. Moving the mouse or pressing the panic key stops it.", confirm: "Use Drive", danger: true }).then((r) => !!r.confirmed, () => false);
+
+  // [key, kind, label, choices]: the agent's own settings, saved by agent_settings
+  const SETTINGS = [
+    ["allow_drive", "toggle", "Allow Drive mode (real mouse and keyboard)"],
+    ["talk_back", "toggle", "Talk back out loud"],
+    ["show_bar", "toggle", "On-screen bar and the agent's cursor"],
+    ["talk_mode", "dropdown", "How you talk", [["push", "Hold the talk key or gesture"], ["hands_free", "Hands-free (always listening while on)"]]],
+    ["talk_key", "dropdown", "Hold to talk", [["ctrl+alt+space", "Ctrl+Alt+Space"], ["ctrl+shift+space", "Ctrl+Shift+Space"], ["f8", "F8"]]],
+    ["panic_key", "dropdown", "Panic key (stops the agent at once)", [["F12", "F12"], ["PAUSE", "Pause / Break"], ["END", "End"]]],
+    ["action_speed", "dropdown", "Action speed (how fast it clicks and types)", [["deliberate", "Deliberate"], ["balanced", "Balanced"], ["fast", "Fast"]]],
+  ];
+  const ctl = {};
+  let prefs = {};
+
+  function applySettings(s) {
+    prefs = s || {};
+    for (const k in ctl) if (k in prefs) ctl[k].set(prefs[k]);
+    if (document.activeElement !== $("voice")) $("voice").value = prefs.voice || "";
+  }
+
+  async function saveSettings(patch) {
+    const r = await rpc("agent_settings", { patch });
+    if (!r.ok) { showErr(r.error); applySettings(prefs); return false; }
+    showErr(""); applySettings(r.settings); refresh();
+    return true;
+  }
+
+  function buildSettings() {
+    for (const [key, kind, label, choices] of SETTINGS) {
+      const onChange = async (v) => {
+        if (key === "allow_drive" && v && !(await okDrive())) { ctl[key].set(false); return; }
+        saveSettings({ [key]: v });
+      };
+      if (kind === "toggle") {
+        ctl[key] = DuckyKit.toggle({ label, value: false, onChange });
+        $("setBox").append(ctl[key].el);
+      } else {
+        const row = document.createElement("div"), name = document.createElement("div");
+        row.className = "dk-stack"; name.className = "hint"; name.textContent = label;
+        ctl[key] = DuckyKit.dropdown({ label, value: choices[0][0], onChange, options: choices.map(([value, l]) => ({ value, label: l })) });
+        row.append(name, ctl[key].el);
+        $("setBox").append(row);
+      }
+    }
+    $("voice").addEventListener("change", () => saveSettings({ voice: $("voice").value.trim() }));
+    rpc("agent_settings").then((r) => { if (r.ok) applySettings(r.settings); });
+  }
+
   async function setMode(v) {
     if (v === "drive") {
-      const ok = await call("ui.confirm", { title: "Drive mode", message: "The agent may move your real mouse and type with your keyboard. Moving the mouse or pressing the panic key stops it.", confirm: "Use Drive", danger: true }).catch(() => ({ confirmed: false }));
-      if (!ok.confirmed) { mode.set(state.mode); return; }
+      if (!(await okDrive())) { mode.set(state.mode); return; }
+      if (!prefs.allow_drive && !(await saveSettings({ allow_drive: true }))) { mode.set(state.mode); return; }
     }
     const r = await rpc("agent_mode", { mode: v });
     if (!r.ok) { showErr(r.error); mode.set(r.mode || state.mode); } else { showErr(""); refresh(); }
@@ -197,6 +253,7 @@
       if (!r.ok) { showErr(r.error); talk.set(false); } else { showErr(""); await refresh(); schedule(); }
     } });
     $("talkBox").append(talk.el);
+    buildSettings();
 
     $("stop").addEventListener("click", async () => {
       const r = await rpc("agent_stop");

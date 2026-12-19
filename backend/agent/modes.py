@@ -33,5 +33,31 @@ def check_switch(mode: str, allow_drive: bool) -> str | None:
     if mode not in MODES:
         return f"Mode is one of: {', '.join(MODES)}."
     if mode == "drive" and not allow_drive:
-        return "Drive mode is off. Turn on 'Allow Drive mode' in Settings → Hand Mouse agent first."
+        return "Drive mode is off. Turn on 'Allow Drive mode' in the agent's Settings first."
     return None
+
+
+# The agent's own settings (the Agent view's Settings card): key -> default, and the choices
+# a pick may take (None = any value of the default's type).
+PREFS = {"panic_key": "F12", "talk_key": "ctrl+alt+space", "allow_drive": False, "action_speed": "balanced",
+         "talk_mode": "push", "talk_back": True, "show_bar": True, "voice": ""}
+CHOICES = {"panic_key": ("F12", "PAUSE", "END"), "talk_key": ("ctrl+alt+space", "ctrl+shift+space", "f8"),
+           "action_speed": ("deliberate", "balanced", "fast"), "talk_mode": ("push", "hands_free")}
+
+
+def clean_prefs(patch) -> tuple[dict, str | None]:
+    """(the known keys of patch with valid values, the first refusal or None)."""
+    out: dict = {}
+    for key, value in (patch or {}).items() if isinstance(patch, dict) else ():
+        if key not in PREFS:
+            return {}, f"Unknown setting {key!r}."
+        want = type(PREFS[key])
+        if want is bool:
+            if not isinstance(value, bool):
+                return {}, f"{key} is on or off."
+        elif not isinstance(value, str) or len(value) > 100:
+            return {}, f"{key} is a short text."
+        elif key in CHOICES and value not in CHOICES[key]:
+            return {}, f"{key} is one of: {', '.join(CHOICES[key])}."
+        out[key] = value.strip() if isinstance(value, str) else value
+    return out, None

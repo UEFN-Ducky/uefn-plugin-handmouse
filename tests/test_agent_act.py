@@ -98,6 +98,17 @@ def test_describe():
     assert act.describe(plan(intent="click", x=10, y=20)) == "click at 120,90"
 
 
+def test_agent_settings_keep_only_known_keys_and_valid_values():
+    assert modes.clean_prefs({"allow_drive": True, "talk_key": "f8", "voice": " Aria "}) == (
+        {"allow_drive": True, "talk_key": "f8", "voice": "Aria"}, None)
+    assert modes.clean_prefs(None) == ({}, None)
+    for bad in ({"allow_drive": "yes"}, {"talk_key": "ctrl+x"}, {"theme": "dark"}, {"voice": "x" * 101}):
+        out, why = modes.clean_prefs(bad)
+        assert out == {} and why, bad
+    assert set(modes.CHOICES) <= set(modes.PREFS)
+    assert all(modes.PREFS[k] in v for k, v in modes.CHOICES.items())  # every default is a valid pick
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

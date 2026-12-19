@@ -1,7 +1,7 @@
 {
   "id": "handmouse",
   "kind": "plugin",
-  "version": "3.2.2",
+  "version": "3.3.0",
   "label": "Hand Mouse",
   "description": "Control Windows with your hand and your voice. Webcam gestures: point to move, pinch to click, hold to drag, two fingers to scroll, two-hand touch, game mode and your own recorded gestures. AI agent (3.0): it sees the screen, hears you and acts in any app and in UEFN; point with your hand and say what to do. Rehearse mode shows the plan first and touches nothing.",
   "min_app_version": "1.0.0",
@@ -30,7 +30,8 @@
         "handmouse_record_gesture",
         "handmouse_delete_gesture",
         "handmouse_reset_phone_camera",
-        "handmouse_agent_act"
+        "handmouse_agent_act",
+        "handmouse_agent_settings"
       ]
     },
     "ui.panels": [
@@ -55,41 +56,6 @@
         "ui": "panel:menu",
         "width": 260,
         "order": 60
-      }
-    ],
-    "settings.tabs": [
-      {"id": "HandMouseAgent", "label": "Hand Mouse agent", "icon": "hand", "ui": "sections"}
-    ],
-    "settings.sections": [
-      {
-        "tab": "HandMouseAgent",
-        "id": "agent",
-        "title": "AI agent",
-        "order": 10,
-        "description": "How the agent may act on this PC. It starts in Rehearse mode: it shows its plan and touches nothing.",
-        "properties": [
-          {"id": "panic_key", "type": "select", "label": "Panic key (stops the agent at once)", "default": "F12",
-           "options": [{"value": "F12", "label": "F12"}, {"value": "PAUSE", "label": "Pause / Break"}, {"value": "END", "label": "End"}]},
-          {"id": "talk_key", "type": "select", "label": "Hold to talk", "default": "ctrl+alt+space",
-           "options": [{"value": "ctrl+alt+space", "label": "Ctrl+Alt+Space"}, {"value": "ctrl+shift+space", "label": "Ctrl+Shift+Space"}, {"value": "f8", "label": "F8"}]},
-          {"id": "allow_drive", "type": "boolean", "label": "Allow Drive mode (the agent may use the real mouse and keyboard)", "default": false},
-          {"id": "action_speed", "type": "select", "label": "Action speed (how fast it clicks and types)", "default": "balanced",
-           "options": [{"value": "deliberate", "label": "Deliberate"}, {"value": "balanced", "label": "Balanced"}, {"value": "fast", "label": "Fast"}]}
-        ]
-      },
-      {
-        "tab": "HandMouseAgent",
-        "id": "live",
-        "title": "Live conversation",
-        "order": 20,
-        "description": "Talk with the agent out loud while it works. Quick answers come from Ducky's voice model; real work goes to a Ducky chat whose progress is spoken and shown on screen.",
-        "properties": [
-          {"id": "talk_mode", "type": "select", "label": "How you talk", "default": "push",
-           "options": [{"value": "push", "label": "Hold the talk key or gesture"}, {"value": "hands_free", "label": "Hands-free (always listening while on)"}]},
-          {"id": "talk_back", "type": "boolean", "label": "Talk back out loud", "default": true},
-          {"id": "show_bar", "type": "boolean", "label": "Show the on-screen bar and the agent's cursor", "default": true},
-          {"id": "voice", "type": "string", "label": "Windows voice (empty = the default one)", "default": ""}
-        ]
       }
     ],
     "automations": {
