@@ -457,10 +457,12 @@ def register_agent(api) -> None:
             from backend.voice.transcription import transcribe_audio
             board.set("sending", line="Hearing you")
             audio = base64.b64encode(voice.wav_bytes(pcm)).decode("ascii")
-            try:  # Settings → Voice's engine, else the other; offline Whisper sets itself up once
-                heard = transcribe_audio(audio, "audio/wav", setup_offline=True)
-            except TypeError:  # an app from before engine choice: OpenAI only
-                heard = transcribe_audio(audio, "audio/wav")
+            def panel_call(name: str, args: dict, timeout):
+                from backend.uefn_plugins.plugin_host import rust  # Ducky-Backend's panel methods
+
+                return rust.call(name, args, timeout=timeout)
+
+            heard = voice.hear(audio, transcribe_audio, panel_call, note=lambda line: board.set("sending", line=line))
             if not heard.get("ok"):
                 raise RuntimeError(heard.get("error") or "Speech to text failed.")
             words = str(heard.get("text") or "").strip()

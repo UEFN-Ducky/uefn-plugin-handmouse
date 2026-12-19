@@ -84,6 +84,48 @@ class Vad:
         self.talking, self.above_since, self.quiet_since = False, None, None
 
 
+def hear(audio: str, transcribe, panel_call, note=lambda line: None) -> dict:
+    """Words from a base64 16 kHz WAV with whatever speech engine this Ducky has.
+
+    transcribe = the app's transcribe_audio; panel_call(name, args, timeout) = a Ducky-Backend
+    panel method (its offline Whisper). An app that picks engines itself does it all; an older
+    one gets: offline Whisper if set up, then OpenAI, then offline Whisper set up once (~580 MB)."""
+    try:
+        return transcribe(audio, "audio/wav", setup_offline=True)
+    except TypeError:
+        pass
+    errors: list[str] = []
+
+    def offline(setup: bool) -> dict | None:
+        try:
+            if not panel_call("voice_whisper_installed", {}, 15):
+                if not setup:
+                    return None
+                note("First time: setting up offline speech (about 580 MB)")
+                done = panel_call("voice_whisper_install", {}, None) or {}
+                if not done.get("ok"):
+                    errors.append(str(done.get("error") or "Offline speech setup failed."))
+                    return None
+            out = panel_call("voice_whisper_transcribe", {"b64_audio": audio}, 180) or {}
+        except Exception as exc:  # no Ducky-Backend method: this app has no offline speech
+            errors.append(f"Offline speech: {exc}")
+            return None
+        if out.get("ok"):
+            return out
+        errors.append(str(out.get("error") or "Offline speech failed."))
+        return None
+
+    out = offline(False)
+    if out:
+        return out
+    cloud = transcribe(audio, "audio/wav")
+    if cloud.get("ok"):
+        return cloud
+    errors.append(str(cloud.get("error") or "OpenAI speech failed."))
+    out = None if errors[:-1] else offline(True)  # set up only when offline wasn't tried and broken
+    return out or {"ok": False, "error": " · ".join(dict.fromkeys(errors))}
+
+
 def describe_pointed(p: dict | None) -> str:
     """One line about where the person pointed, for the chat agent."""
     if not p:

@@ -42,6 +42,53 @@ def test_listener_talk_gesture_and_states():
     assert got == [b"pcm"] and lst.state == "ready" and seen == ["sending", "ready"]
 
 
+def _old_app(installed: bool, cloud: dict, offline: dict | None = None):
+    """An app whose transcribe_audio is OpenAI only, and a Ducky-Backend with offline Whisper."""
+    calls = []
+
+    def transcribe(audio, mime):
+        calls.append("openai")
+        return cloud
+
+    def panel(name, args, timeout):
+        calls.append(name.replace("voice_whisper_", ""))
+        if name == "voice_whisper_installed":
+            return installed
+        if name == "voice_whisper_install":
+            return {"ok": True}
+        return offline or {"ok": True, "text": "offline words"}
+
+    return transcribe, panel, calls
+
+
+def test_hear_uses_the_apps_own_engine_choice():
+    new_app = lambda audio, mime, setup_offline: {"ok": True, "text": "app", "setup": setup_offline}
+    assert voice.hear("AA", new_app, None) == {"ok": True, "text": "app", "setup": True}
+
+
+def test_hear_on_an_old_app_prefers_installed_offline_speech():
+    t, p, calls = _old_app(True, {"ok": False, "error": "401"})
+    assert voice.hear("AA", t, p)["text"] == "offline words" and calls == ["installed", "transcribe"]
+
+
+def test_hear_on_an_old_app_uses_openai_before_any_download():
+    t, p, calls = _old_app(False, {"ok": True, "text": "cloud"})
+    assert voice.hear("AA", t, p)["text"] == "cloud" and calls == ["installed", "openai"]
+
+
+def test_hear_sets_up_offline_speech_when_openai_fails():
+    t, p, calls = _old_app(False, {"ok": False, "error": "expired key"})
+    notes = []
+    assert voice.hear("AA", t, p, notes.append)["text"] == "offline words"
+    assert calls == ["installed", "openai", "installed", "install", "transcribe"] and notes
+
+
+def test_hear_never_downloads_again_when_offline_speech_is_broken():
+    t, p, calls = _old_app(True, {"ok": False, "error": "expired key"}, {"ok": False, "error": "server died"})
+    out = voice.hear("AA", t, p)
+    assert out == {"ok": False, "error": "server died · expired key"} and "install" not in calls
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
