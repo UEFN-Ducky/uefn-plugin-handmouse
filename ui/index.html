@@ -953,7 +953,12 @@
   // ---------- agent view: agent.html inside this panel, its bridge calls passed through ours ----------
   function showAgent(on) {
     const f = $("agentFrame");
-    if (on && !f.src) f.src = "agent.html";
+    // srcdoc, not src: the page server's frame-ancestors refuses a plugin page framed inside another
+    if (on && !f.dataset.loaded) {
+      f.dataset.loaded = "1";
+      fetch("agent.html").then((r) => r.text()).then((html) => { f.srcdoc = html; },
+        () => { f.dataset.loaded = ""; toast("Couldn't load the agent", V("red")); });
+    }
     $("agentView").hidden = !on;
     $("main").hidden = on;
     $("agentBtn").classList.toggle("on", on);
