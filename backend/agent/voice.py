@@ -1,7 +1,7 @@
 """Ears: hold the talk key, speak, let go. The words, and what the hand points at, go to a Ducky chat.
 
 The microphone is Windows' own waveIn (winmm) through ctypes; transcription is Ducky's own
-OpenAI speech-to-text with the person's key. The listener runs only after it is turned on and
+speech-to-text (offline Whisper or OpenAI, as Settings → Voice picks). The listener runs only after it is turned on and
 turns itself off after IDLE_S without a talk.
 """
 

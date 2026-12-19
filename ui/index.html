@@ -43,6 +43,9 @@
     .gamebtn { height: 48px; padding: 0 10px 0 18px; border-radius: 999px; border: 1px solid var(--border); gap: 12px; font-size: 15px; font-weight: 700; transition: all .2s; }
     .gamebtn.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
     .gamebtn small { font-weight: 500; color: var(--muted); font-size: 12px; }
+    .agentbtn { padding: 0 18px; }
+    .agentview { height: clamp(440px, calc(100vh - 104px), 920px); border-radius: 14px; overflow: hidden; border: 1px solid var(--border); }
+    .agentview iframe { width: 100%; height: 100%; border: 0; display: block; background: var(--bg); }
     .heldhud { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; padding: 8px 12px; border-radius: 999px; align-items: center; }
     .slot { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-top: 1px solid var(--border); }
     .slot .cap.sm { min-height: 44px; flex: 1; min-width: 0; }
@@ -263,12 +266,14 @@
     <div class="fps" id="fps" hidden><i id="handDot"></i><span id="fpsText"></span></div>
     <div class="fps" id="talkChip" role="status" hidden><i id="talkDot" style="animation:pulse 1s infinite"></i><span id="talkText" style="font-weight:700;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span></div>
     <div style="flex:1"></div>
+    <button class="gamebtn agentbtn" id="agentBtn" data-act="agent" aria-pressed="false" title="AI agent: talk, point and let it act">Agent</button>
     <button class="gamebtn" id="gameBtn" data-act="game" title="Ctrl+Alt+G toggles it anywhere">Game mode <small>Ctrl+Alt+G</small><span class="tog" id="gameTog"><span></span></span></button>
     <button class="gear" id="gear" data-act="settings" aria-label="Settings" title="Settings">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"></path></svg>
     </button>
   </div>
-  <div class="main">
+  <div class="agentview" id="agentView" hidden><iframe id="agentFrame" title="Hand Mouse agent"></iframe></div>
+  <div class="main" id="main">
     <div class="stage" id="stage">
       <img id="cam" alt="Camera preview" hidden>
       <div class="ov" id="ov"></div>
@@ -813,7 +818,7 @@
     const rail = $("rail"), focus = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.capture : null;
     setHTML(rail, html);
     if (focus) { const el = rail.querySelector(`[data-capture="${focus}"]`); if (el) el.focus(); }
-    document.body.setAttribute("data-live-view", `handmouse:${panel === "settings" || panel === "game" || panel === "new" ? panel : g ? "gesture" : "live"}`);
+    if ($("agentView").hidden) document.body.setAttribute("data-live-view", `handmouse:${panel === "settings" || panel === "game" || panel === "new" ? panel : g ? "gesture" : "live"}`);
     renderTop();
     updateLive();
   }
@@ -945,7 +950,30 @@
   function keysOf(scope) { return scope === "ng" ? (ng.action === "keys" ? ng.keys : "") : insp.keys; }
 
   // ---------- events ----------
+  // ---------- agent view: agent.html inside this panel, its bridge calls passed through ours ----------
+  function showAgent(on) {
+    const f = $("agentFrame");
+    if (on && !f.src) f.src = "agent.html";
+    $("agentView").hidden = !on;
+    $("main").hidden = on;
+    $("agentBtn").classList.toggle("on", on);
+    $("agentBtn").setAttribute("aria-pressed", String(on));
+    document.body.setAttribute("data-live-view", on ? "handmouse:agent" : "handmouse:live");
+    if (f.contentWindow) f.contentWindow.postMessage({ channel: CHANNEL, event: { type: "panel.visibility", visible: on } }, "*");
+  }
+  window.addEventListener("message", (ev) => {
+    const d = ev.data, w = $("agentFrame").contentWindow;
+    if (!w || !d || d.channel !== CHANNEL) return;
+    if (ev.source === w && d.id && d.method) {
+      const reply = (ok, v) => w.postMessage({ channel: CHANNEL, id: d.id, ok, [ok ? "result" : "error"]: v }, "*");
+      call(d.method, d.params).then((r) => reply(true, r), (e) => reply(false, e.message));
+    } else if (ev.source === parent && d.event && !(d.event.type === "panel.visibility" && $("agentView").hidden)) {
+      w.postMessage(d, "*");  // theme, scope, and visibility while the agent shows
+    }
+  });
+
   const ACT = {
+    agent() { showAgent($("agentView").hidden); },
     async run() {
       const out = await rpc(S && S.running ? "stop" : "start");
       fail(out); tick();
@@ -1164,9 +1192,11 @@
     if (!e) return;
     if (e.type === "panel.visibility") { visible = !!e.visible; if (visible) tick(); else clearTimeout(timer); }
     if (e.type === "plugin_scope_changed") { loadSettings().then(loadGestures); }
+    if (e.type === "panel.open_item" && e.item === "agent") showAgent(true);
   });
   window.addEventListener("ducky-live-goto", (e) => {
     const t = String((e.detail && e.detail.view) || "").split(":")[1];
+    showAgent(t === "agent");
     if (t === "settings") ACT.camSettings();
     else if (t === "new") ACT.new();
     else if (t === "live") closePanel();

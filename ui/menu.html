@@ -33,6 +33,7 @@
     <div class="btns">
       <button class="primary" id="toggle" disabled>Start</button>
       <button id="open" title="Open the Hand Mouse panel">Open panel</button>
+      <button id="agent" title="The AI agent: talk, point and let it act">Agent</button>
     </div>
     <div class="hint">Ctrl+Alt+G switches game mode</div>
   </div>
@@ -88,6 +89,7 @@
       tick();
     };
     $("open").onclick = () => call("panel.open", { action: "panel:main" }).catch(() => {});
+    $("agent").onclick = () => call("panel.open", { action: "panel:main", item: "agent" }).catch(() => {});
     window.addEventListener("DOMContentLoaded", () => {
       // The page loads while the dropdown is hidden (height 0), so report again once it shows.
       new ResizeObserver(() => {

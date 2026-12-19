@@ -456,7 +456,11 @@ def register_agent(api) -> None:
             import base64
             from backend.voice.transcription import transcribe_audio
             board.set("sending", line="Hearing you")
-            heard = transcribe_audio(base64.b64encode(voice.wav_bytes(pcm)).decode("ascii"), "audio/wav")
+            audio = base64.b64encode(voice.wav_bytes(pcm)).decode("ascii")
+            try:  # Settings → Voice's engine, else the other; offline Whisper sets itself up once
+                heard = transcribe_audio(audio, "audio/wav", setup_offline=True)
+            except TypeError:  # an app from before engine choice: OpenAI only
+                heard = transcribe_audio(audio, "audio/wav")
             if not heard.get("ok"):
                 raise RuntimeError(heard.get("error") or "Speech to text failed.")
             words = str(heard.get("text") or "").strip()
@@ -540,7 +544,7 @@ def register_agent(api) -> None:
 
     @api.tool(intent=AGENT_INTENT, listener=False)
     def handmouse_agent_listen(on: bool = False, chat_id: str = "") -> dict:
-        """Turn Hand Mouse push to talk on or off. While on: hold the talk key (Settings → Hand Mouse agent) or a hand gesture whose action is 'Talk to agent', speak, let go; the words and what the cursor or hand points at go to a Ducky chat (chat_id, or a 'Hand Mouse voice' chat it makes once). Uses Ducky's OpenAI speech to text."""
+        """Turn Hand Mouse push to talk on or off. While on: hold the talk key (Settings → Hand Mouse agent) or a hand gesture whose action is 'Talk to agent', speak, let go; the words and what the cursor or hand points at go to a Ducky chat (chat_id, or a 'Hand Mouse voice' chat it makes once). Uses Ducky's speech to text (Settings → Voice: offline Whisper or OpenAI, no key needed for offline)."""
         return listen(bool(on), chat_id)
 
     api.register_panel_rpc("agent_listen", lambda on=False, chat_id="": listen(bool(on), chat_id))

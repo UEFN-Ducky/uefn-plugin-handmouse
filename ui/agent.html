@@ -225,8 +225,8 @@
     });
 
     window.addEventListener("message", (ev) => {
-      const d = ev.data;
-      if (!d || d.channel !== CHANNEL) return;
+      const d = ev.data && ev.data.channel === CHANNEL ? ev.data.event : null;
+      if (!d) return;
       if (d.type === "panel.visibility") { visible = !!d.visible; schedule(); if (visible) refresh(); }
       if (d.type === "plugin_scope_changed") refresh();
     });

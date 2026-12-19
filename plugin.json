@@ -1,7 +1,7 @@
 {
   "id": "handmouse",
   "kind": "plugin",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "label": "Hand Mouse",
   "description": "Control Windows with your hand and your voice. Webcam gestures: point to move, pinch to click, hold to drag, two fingers to scroll, two-hand touch, game mode and your own recorded gestures. AI agent (3.0): it sees the screen, hears you and acts in any app and in UEFN; point with your hand and say what to do. Rehearse mode shows the plan first and touches nothing.",
   "min_app_version": "1.0.0",
@@ -45,21 +45,6 @@
         "title": "Hand Mouse menu",
         "icon": "hand",
         "entry": "ui/menu.html"
-      },
-      {
-        "id": "agent",
-        "title": "Hand Mouse agent",
-        "icon": "hand",
-        "entry": "ui/agent.html"
-      }
-    ],
-    "header.buttons": [
-      {
-        "id": "agent",
-        "title": "Hand Mouse agent",
-        "icon": "hand",
-        "action": "panel:agent",
-        "order": 61
       }
     ],
     "header.menus": [
