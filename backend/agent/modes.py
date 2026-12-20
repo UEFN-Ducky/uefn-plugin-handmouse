@@ -41,7 +41,7 @@ def check_switch(mode: str, allow_drive: bool) -> str | None:
 # a pick may take (None = any value of the default's type).
 PREFS = {"panic_key": "F12", "talk_key": "ctrl+alt+space", "allow_drive": False, "action_speed": "balanced",
          "talk_mode": "hands_free", "talk_back": True, "show_bar": True, "voice": "", "own_cursor": True,
-         "listen_on": False}
+         "listen_on": False, "mic": ""}
 CHOICES = {"panic_key": ("F12", "PAUSE", "END"), "talk_key": ("ctrl+alt+space", "ctrl+shift+space", "f8"),
            "action_speed": ("deliberate", "balanced", "fast"), "talk_mode": ("push", "hands_free")}
 

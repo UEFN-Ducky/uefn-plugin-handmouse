@@ -97,6 +97,7 @@
     <section class="dk-card dk-stack" data-live-id="settings">
       <div class="dk-card__title">Settings</div>
       <div class="dk-stack" id="setBox"></div>
+      <div class="dk-stack"><div class="hint">Microphone (what the agent listens with)</div><div id="micBox"></div></div>
       <div class="dk-stack"><div class="hint">Voice (what the agent talks with)</div><div id="voiceBox"></div>
         <div class="hint" id="voiceHint"></div></div>
     </section>
@@ -151,7 +152,8 @@
     const heard = (["listening", "sending"].includes(lv.state) && lv.partial) ? [{ who: "you", text: lv.partial + " …", live: true }] : [];
     renderConvo((lv.transcript || []).concat(heard));
     const m = st.mic;
-    $("micLine").textContent = !m ? "" : `Mic level ${m.level.toFixed(3)} (recent peak ${m.peak.toFixed(3)}; a turn starts above ${m.threshold.toFixed(3)}) · ${m.turns} sent, ${m.dropped} too short`;
+    $("micLine").className = "hint" + (m && st.listening && m.peak < 0.001 ? " bad" : "");
+    $("micLine").textContent = !m ? "" : m.peak < 0.001 && st.listening ? "The mic gives only silence: pick your microphone under Settings." : `Mic level ${m.level.toFixed(3)} (recent peak ${m.peak.toFixed(3)}; a turn starts above ${m.threshold.toFixed(3)}) · ${m.turns} sent, ${m.dropped} too short`;
     const lt = st.last_talk;
     $("talkLast").className = "line " + (lt ? (lt.ok ? "good" : "bad") : "");
     $("talkLast").textContent = !lt ? "" : lt.ok ? `Sent (${lt.seconds} s)${lt.pointed ? ", " + lt.pointed : ""}.` : `Last try: ${lt.error}`;
@@ -214,6 +216,14 @@
     for (const k in ctl) if (k in prefs) ctl[k].set(prefs[k]);
   }
 
+  async function buildMics() {
+    const r = await rpc("agent_mics");
+    const list = (r.ok && r.mics) || [""];
+    ctl.mic = DuckyKit.dropdown({ label: "Microphone", value: (r.ok && r.current) || "",
+      options: list.map((n) => ({ value: n, label: n || "Windows default" })), onChange: (v) => saveSettings({ mic: v }) });
+    $("micBox").replaceChildren(ctl.mic.el);
+  }
+
   // every voice this Ducky has: Windows' own and each TTS plugin's; picking one says a line in it
   async function buildVoices() {
     const r = await rpc("agent_voices");
@@ -255,7 +265,7 @@
         $("setBox").append(row);
       }
     }
-    rpc("agent_settings").then((r) => { if (r.ok) applySettings(r.settings); buildVoices(); });
+    rpc("agent_settings").then((r) => { if (r.ok) applySettings(r.settings); buildMics(); buildVoices(); });
   }
 
   async function setMode(v) {

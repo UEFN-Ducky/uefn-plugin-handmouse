@@ -22,6 +22,7 @@ IDLE_S = 30 * 60
 POLL_S = 0.02
 PARTIAL_S = 1.2  # live words on the bar: the audio so far is transcribed this often while you talk
 SILENT = 0.008  # loudest 100 ms under this: the mic heard nothing (quiet mics speak around 0.02-0.05)
+DEAD_MIC, SILENT_WARN_S = 0.0008, 8.0  # never louder than this in SILENT_WARN_S: the mic gives nothing
 GAIN_TARGET, GAIN_MAX = 20000, 16.0  # quiet recordings are raised to this peak before speech to text
 # what Whisper writes for silence or noise; never a request on its own
 NOISE = {"you", "thank you", "thanks", "thanks for watching", "thank you for watching", "bye", "okay", "so",
@@ -179,10 +180,30 @@ def compose_message(words: str, pointed: dict | None) -> str:
 
 # ---------- Windows ----------
 
-class Recorder:
-    """16 kHz mono 16-bit from the default microphone, in 100 ms buffers."""
+def mic_names() -> list[str]:
+    """Windows' recording devices, in device-id order (names cut to 31 characters, as winmm gives them)."""
+    import ctypes
+    w = ctypes.windll.winmm
+    buf = ctypes.create_string_buffer(80)  # WAVEINCAPSW: the name starts at byte 8
+    out = []
+    for i in range(w.waveInGetNumDevs()):
+        out.append(ctypes.wstring_at(ctypes.addressof(buf) + 8) if not w.waveInGetDevCapsW(i, buf, 80) else f"Device {i}")
+    return out
 
-    def __init__(self):
+
+def mic_id(name: str) -> int:
+    """The device id for a saved mic name ('' or gone = Windows' default, WAVE_MAPPER)."""
+    if name:
+        for i, n in enumerate(mic_names()):
+            if n == name or n.startswith(name[:31]):
+                return i
+    return 0xFFFFFFFF
+
+
+class Recorder:
+    """16 kHz mono 16-bit from a microphone (device id; default = Windows' default), in 100 ms buffers."""
+
+    def __init__(self, device: int = 0xFFFFFFFF):
         import ctypes
         from ctypes import wintypes
 
@@ -202,7 +223,7 @@ class Recorder:
         self.w = ctypes.windll.winmm
         self.h = ctypes.c_void_p()
         fmt = WAVEFORMATEX(1, 1, RATE, RATE * 2, 2, 16, 0)
-        if self.w.waveInOpen(ctypes.byref(self.h), 0xFFFFFFFF, ctypes.byref(fmt), None, None, 0):  # WAVE_MAPPER
+        if self.w.waveInOpen(ctypes.byref(self.h), device, ctypes.byref(fmt), None, None, 0):
             raise RuntimeError("No microphone could be opened.")
         size = RATE * 2 // 10
         self.bufs = [ctypes.create_string_buffer(size) for _ in range(4)]
@@ -259,7 +280,8 @@ class Listener:
     Ends on stop() or after IDLE_S. state: ready | listening | sending, told to on_state as it changes."""
 
     def __init__(self, vks: list[int], on_talk, element_at=None, held=None, on_state=None, on_level=None,
-                 hands_free: bool = False, muted=None, on_partial=None):
+                 hands_free: bool = False, muted=None, on_partial=None, device: int = 0xFFFFFFFF, on_silent=None):
+        self.device, self.on_silent = device, on_silent  # on_silent(): the mic gave only silence for SILENT_WARN_S
         self.vks, self.on_talk, self.element_at = vks, on_talk, element_at
         self.on_partial, self._p_busy, self._p_at = on_partial, False, 0.0  # on_partial(pcm): live words
         # what the mic hears, for the status and the bar: level now, recent peak, turns sent and dropped
@@ -341,11 +363,12 @@ class Listener:
         import ctypes
         key = ctypes.windll.user32.GetAsyncKeyState
         try:
-            rec = Recorder()
+            rec = Recorder(self.device)
         except RuntimeError as exc:
             self.on_talk(b"", {"error": str(exc)})
             return
         vad, pre, turn = Vad(), collections.deque(maxlen=4), None  # 0.4 s kept from before the start
+        opened, warned = time.monotonic(), False
         try:
             while not self.stop_ev.wait(POLL_S):  # no idle timeout: hands-free stays on until turned off
                 new = rec.pump()
@@ -358,6 +381,11 @@ class Listener:
                 for ch in new:
                     lvl = rms_level(ch)
                     self.level_now, self.peak, self.threshold = lvl, max(lvl, self.peak * 0.97), vad.threshold()
+                    self.loudest = max(getattr(self, "loudest", 0.0), lvl)
+                    if not warned and self.loudest < DEAD_MIC and time.monotonic() - opened > SILENT_WARN_S:
+                        warned = True  # a muted or virtual mic gives exact silence: say so once
+                        if self.on_silent is not None:
+                            self.on_silent()
                     if self.on_level is not None:
                         self.on_level(lvl)  # the bar's meter moves whenever the mic hears something
                     ev = "start" if pushed and turn is None else vad.step(1.0 if pushed else lvl, time.monotonic())
@@ -396,7 +424,7 @@ class Listener:
                 continue
             self.last = time.monotonic()
             try:
-                rec = Recorder()
+                rec = Recorder(self.device)
             except RuntimeError as exc:
                 self.on_talk(b"", {"error": str(exc)})
                 while self._down(key) and not self.stop_ev.wait(POLL_S):

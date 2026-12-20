@@ -23,7 +23,8 @@
         "handmouse_agent_pointed",
         "handmouse_agent_last_run",
         "handmouse_agent_show",
-        "handmouse_agent_voices"
+        "handmouse_agent_voices",
+        "handmouse_agent_mics"
       ],
       "destructive_tools": [
         "handmouse_setup",

@@ -154,6 +154,18 @@ def register_agent(api) -> None:
 
     api.register_panel_rpc("agent_say", lambda text="", voice="": say_now(text, voice or None))
 
+    def mics() -> dict:
+        names = voice.mic_names() if sys.platform == "win32" else []
+        return {"ok": True, "mics": [""] + names, "current": str(setting("mic", "") or ""),
+                "note": "'' = Windows' default recording device."}
+
+    @api.tool(intent=AGENT_INTENT, listener=False)
+    def handmouse_agent_mics() -> dict:
+        """The microphones the Hand Mouse agent can listen with ('' = Windows' default) and the one it uses. Pick one with handmouse_agent_settings({'mic': <its name>})."""
+        return mics()
+
+    api.register_panel_rpc("agent_mics", lambda: mics())
+
     @api.tool(intent=AGENT_INTENT, listener=False)
     def handmouse_agent_voices() -> dict:
         """Every voice the Hand Mouse agent can talk with (Windows' own and each TTS plugin's) and the current one. Set one with handmouse_agent_settings({'voice': <its id>})."""
@@ -275,7 +287,7 @@ def register_agent(api) -> None:
                     ensure_bar()
             if "voice" in changes:
                 speaker().voice = changes["voice"]  # the panel plays a sample through agent_say
-            if listening() and ({"talk_key", "talk_mode"} & changes.keys()):
+            if listening() and ({"talk_key", "talk_mode", "mic"} & changes.keys()):
                 chat = _LISTEN.get("chat", "")
                 listen(False)
                 listen(True, chat)  # the new key or way of talking, now
@@ -285,7 +297,7 @@ def register_agent(api) -> None:
 
     @api.tool(intent=AGENT_INTENT, listener=False)
     def handmouse_agent_settings(changes: dict | None = None) -> dict:
-        """Read the Hand Mouse agent's settings, or change some: panic_key (F12, PAUSE, END), talk_key (ctrl+alt+space, ctrl+shift+space, f8), allow_drive (bool), action_speed (deliberate, balanced, fast), talk_mode (push, hands_free), talk_back (bool), show_bar (bool), voice (a Windows voice name, plugin:<plugin id>:<voice id> for a TTS plugin's voice, '' = default; the panel's agent_voices lists them), own_cursor (bool). Change allow_drive only when the person asks."""
+        """Read the Hand Mouse agent's settings, or change some: panic_key (F12, PAUSE, END), talk_key (ctrl+alt+space, ctrl+shift+space, f8), allow_drive (bool), action_speed (deliberate, balanced, fast), talk_mode (push, hands_free), talk_back (bool), show_bar (bool), voice (a Windows voice name, plugin:<plugin id>:<voice id> for a TTS plugin's voice, '' = default; the panel's agent_voices lists them), own_cursor (bool), mic (a name from handmouse_agent_mics, '' = Windows' default). Change allow_drive only when the person asks."""
         return agent_settings(changes)
 
     api.register_panel_rpc("agent_settings", lambda patch=None: agent_settings(patch))
@@ -670,6 +682,8 @@ def register_agent(api) -> None:
             _LISTEN["listener"] = voice.Listener(
                 vks, on_talk, uia.element_at, held=(root / "talk_hold").exists, on_state=on_state,
                 on_level=board.set_level, hands_free=hands_free, on_partial=on_partial,
+                device=voice.mic_id(str(setting("mic", "") or "")),
+                on_silent=lambda: board.set("ready", line="Your mic gives only silence: pick your microphone in the agent's Settings"),
                 muted=lambda: bool(_RUN["speaker"] is not None and _RUN["speaker"].busy)).start()
             board.mic = True
             board.set("ready", line="Just talk" if hands_free else f"Hold {talk} to talk")
