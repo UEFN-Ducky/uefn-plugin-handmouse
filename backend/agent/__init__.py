@@ -15,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import act, eyes, guard_win, hud, hud_src, input_win, live, modes, recipes, safety, uefn_lane, uia, voice
+from . import act, eyes, guard_win, hud, hud_src, input_win, live, modes, recipes, safety, speech, uefn_lane, uia, voice
 
 AGENT_INTENT = r"\b(hand ?mouse|screen agent|voice control|point and say|click that|what is this)\b"
 ELEMENTS_FRESH_S = 60
@@ -27,7 +27,6 @@ _RUN: dict = {"overlay": None, "speaker": None, "follow": None, "chat": "", "sto
 CHAT_KEY = "agent.local.chat"
 STOP_HOLD_S = 20  # after a Stop, actions wait this long unless the person talks again
 LIVE_WORDS_MAX_S = 2.5  # a live-words transcription slower than this turns them off (they'd lag the PC)
-STT_WAIT_S = 120  # after Ducky's 30 s request cut: how long to wait for Whisper's queue to empty
 
 
 def unload() -> None:
@@ -39,6 +38,8 @@ def unload() -> None:
         _RUN["speaker"].hush()
     if _RUN["overlay"] is not None:
         _RUN["overlay"].stop()
+    if _RUN.get("stt") is not None:
+        _RUN["stt"].stop()
     if sys.platform == "win32":
         input_win.release_all()
 
@@ -90,7 +91,8 @@ def register_agent(api) -> None:
         if _RUN["overlay"] is None:
             panic = guard_win.PANIC_VK.get(str(setting("panic_key", "F12")).upper(), 0x7B)
             _RUN["overlay"] = hud.Overlay(board, on_stop=lambda why: stop_agent(why, cancel_chat=True), panic_vk=panic,
-                                          on_mic=lambda on: listen(on, _LISTEN.get("chat", "")))
+                                          on_mic=lambda on: listen(on, _LISTEN.get("chat", "")),
+                                          on_close=lambda: turn_off("the bar's close button"))
         out = _RUN["overlay"].start(Path(api.local_dir()) / "venv" / "Scripts" / "pythonw.exe", hud_src.HUD)
         if not out.get("ok"):
             api.log(f"on-screen bar: {out.get('error')}")
@@ -565,51 +567,70 @@ def register_agent(api) -> None:
 
         return rust.call(name, args, timeout=timeout)
 
-    def warm_speech() -> None:
-        """Load offline Whisper now (Ducky loads it in the background when asked if it's installed) and
-        say so on the bar until a tiny clip comes back, so the first turn doesn't hit the 30 s cut."""
-        if _RUN.get("warming") or _RUN.get("speech_warm"):
-            return  # one warm-up at a time, and only once per session
-        _RUN["warming"] = True
-        try:
-            if not panel_call("voice_whisper_installed", {}, 15):
-                return
-            clip = base64.b64encode(voice.wav_bytes(bytes(voice.RATE // 2 * 2))).decode("ascii")
-            set_ready_line("Loading offline speech… talk once it says Just talk")
-            deadline = time.monotonic() + 180
-            while time.monotonic() < deadline and listening():
-                try:
-                    panel_call("voice_whisper_transcribe", {"b64_audio": clip}, 35)
-                    _RUN["speech_warm"] = True
-                    break
-                except Exception:
-                    time.sleep(2)  # still loading behind Ducky's 30 s cut: ask again
-        except Exception:
-            pass  # no offline speech in this Ducky: OpenAI or setup happens on the first turn
-        finally:
-            _RUN["warming"] = False
-            set_ready_line("")
+    def speech_root() -> Path:
+        return Path(api.local_dir()) / "speech"
 
-    def after_cut(audio: str) -> dict | None:
-        """Ducky cut the turn at 30 s, but Whisper still works on it (and on anything queued before it).
-        Re-sending now would only queue more, so wait until a tiny silent clip comes back (the queue is
-        empty), then send the turn once."""
-        clip = base64.b64encode(voice.wav_bytes(bytes(voice.RATE // 2 * 2))).decode("ascii")
-        deadline = time.monotonic() + STT_WAIT_S
-        while time.monotonic() < deadline:
-            board.set("sending", line="Offline speech is busy: waiting for it")
-            try:
-                panel_call("voice_whisper_transcribe", {"b64_audio": clip}, 35)
-            except Exception:
-                time.sleep(1)
-                continue
-            board.set("sending", line="Hearing you")
-            try:
-                out = panel_call("voice_whisper_transcribe", {"b64_audio": audio}, 35) or {}
-            except Exception as exc:
-                return {"ok": False, "error": f"Offline speech is too slow on this PC: {exc}"}
-            return out if out.get("ok") else {"ok": False, "error": str(out.get("error") or "Offline speech failed.")}
+    def fast_speech() -> speech.Server | None:
+        """Hand Mouse's own fast offline speech; None while it sets itself up (once, in the background)."""
+        if speech.ready(speech_root()):
+            if _RUN.get("stt") is None:
+                _RUN["stt"] = speech.Server(speech_root())
+            return _RUN["stt"]
+        if not str(_RUN.get("stt_setup") or "").startswith(("running", "failed")):
+            _RUN["stt_setup"] = "running"
+            threading.Thread(target=setup_speech, daemon=True, name="handmouse-agent-speech-setup").start()
         return None
+
+    def setup_speech() -> None:
+        shown = [-1]
+
+        def progress(share: float) -> None:
+            pct = int(share * 100) // 10 * 10  # the bar line moves in 10 % steps, never a flicker
+            if pct != shown[0]:
+                shown[0] = pct
+                set_ready_line(f"Setting up fast speech ({speech.SETUP_MB} MB, once): {pct}%")
+
+        try:
+            speech.install(speech_root(), progress)
+            _RUN["stt_setup"] = "done"
+            set_ready_line("")
+            if listening():
+                fast_speech().start()  # warm: the first turn doesn't wait for the model
+        except Exception as exc:
+            _RUN["stt_setup"] = f"failed: {str(exc)[:160]}"
+            set_ready_line("")
+            api.log(f"fast speech setup: {str(exc)[:200]}")
+
+    def warm_fast_speech() -> None:
+        try:
+            srv = fast_speech()
+            if srv is not None:
+                srv.start()
+        except Exception as exc:  # the first turn tries again, or falls back
+            api.log(f"fast speech: {str(exc)[:160]}")
+
+    def transcribe(pcm: bytes, live_words: bool = False) -> dict:
+        """Words for a recording: Hand Mouse's fast speech; Ducky's own engine only if that can't run."""
+        wav = voice.wav_bytes(voice.boost(pcm))
+        srv = fast_speech()
+        if srv is not None:
+            try:
+                return {"ok": True, "text": srv.transcribe(wav), "engine": "fast"}
+            except Exception as exc:
+                if live_words:
+                    return {"ok": False, "error": str(exc)}
+                fast_error = f"Fast speech: {exc}"
+                try:  # one fresh server, then give up: never a loop
+                    return {"ok": True, "text": srv.transcribe(wav), "engine": "fast"}
+                except Exception:
+                    return {"ok": False, "error": fast_error}
+        if live_words:
+            return {"ok": False, "error": "not ready"}
+        if str(_RUN.get("stt_setup") or "") == "running":
+            return {"ok": False, "error": "Speech is still setting up: say it again when the bar says Just talk."}
+        from backend.voice.transcription import transcribe_audio  # fast speech failed to set up: Ducky's own
+        audio = base64.b64encode(wav).decode("ascii")
+        return voice.hear(audio, transcribe_audio, panel_call, note=lambda line: board.set("sending", line=line))
 
     def set_ready_line(line: str) -> None:
         """The line the bar shows while it waits for you ('' = the usual one); kept across turns."""
@@ -626,21 +647,14 @@ def register_agent(api) -> None:
         return f"Hold {setting('talk_key', 'ctrl+alt+space')} to talk"
 
     def on_partial(pcm: bytes) -> None:
-        """Live words on the bar while the person talks: offline Whisper, and only once a whole turn came
-        back fast (each live try is a full transcription in Whisper's one queue: slow ones would pile up)."""
-        if not _RUN.get("live_stt") or _RUN.get("final_busy") or voice.peak_level(pcm) < voice.SILENT:
+        """Live words on the bar while the person talks (fast speech only; off for good if one is slow)."""
+        if _RUN.get("live_off") or _RUN.get("final_busy") or voice.peak_level(pcm) < voice.SILENT:
             return
         t0 = time.monotonic()
-        try:
-            out = panel_call("voice_whisper_transcribe",
-                             {"b64_audio": base64.b64encode(voice.wav_bytes(voice.boost(pcm))).decode("ascii")}, 30) or {}
-        except Exception as exc:
-            _RUN["live_stt"] = False  # a timeout or error: no more live tries this session
-            api.log(f"live words off: {str(exc)[:120]}")
-            return
+        out = transcribe(pcm, live_words=True)
         _RUN["partial_s"] = round(time.monotonic() - t0, 2)
-        if _RUN["partial_s"] > LIVE_WORDS_MAX_S:
-            _RUN["live_stt"] = False  # this PC transcribes too slowly for live words: they'd lag everything
+        if out.get("ok") and _RUN["partial_s"] > LIVE_WORDS_MAX_S:
+            _RUN["live_off"] = True  # this PC is too busy for live words: they'd lag everything
             api.log(f"live words off: one took {_RUN['partial_s']} s")
         words = str(out.get("text") or "").strip()
         if out.get("ok") and not voice.is_noise(words) and board.snapshot()["state"] == "listening":
@@ -663,24 +677,18 @@ def register_agent(api) -> None:
                 raise RuntimeError("Too short: hold the talk key while you speak.")
             if voice.peak_level(pcm) < voice.SILENT:
                 raise RuntimeError("Only silence: check your microphone (Windows sound settings, input device).")
-            import base64
-            from backend.voice.transcription import transcribe_audio
             board.set("sending", line="Hearing you")
-            audio = base64.b64encode(voice.wav_bytes(voice.boost(pcm))).decode("ascii")
             t0 = time.monotonic()
             _RUN["final_busy"] = True
             threading.Thread(target=hearing_clock, args=(t0,), daemon=True, name="handmouse-agent-clock").start()
             try:
-                heard = voice.hear(audio, transcribe_audio, panel_call, note=lambda line: board.set("sending", line=line))
-                if not heard.get("ok") and "timed out" in str(heard.get("error") or ""):
-                    heard = after_cut(audio) or heard
+                heard = transcribe(pcm)
             finally:
                 _RUN["final_busy"] = False
             if not heard.get("ok"):
                 raise RuntimeError(heard.get("error") or "Speech to text failed.")
             result["stt_s"] = round(time.monotonic() - t0, 2)
-            if result["stt_s"] <= LIVE_WORDS_MAX_S and "partial_s" not in _RUN:
-                _RUN["live_stt"] = True  # this PC transcribes fast enough: live words from the next turn
+            result["engine"] = heard.get("engine") or "ducky"
             words = str(heard.get("text") or "").strip()
             if voice.is_noise(words):
                 raise RuntimeError("Heard no words: speak a little longer or closer to the mic.")
@@ -724,6 +732,25 @@ def register_agent(api) -> None:
         finally:
             write_local("last_talk.json", result)
 
+    def turn_off(why: str = "Turned off") -> dict:
+        """Everything stops: the agent's run, the mic, the speech server and the bar (until listening is on again)."""
+        stop_agent(why, cancel_chat=True)
+        listen(False)
+        if not setting("bar_off", False):
+            agent_settings({"bar_off": True})
+        board.pinned = False
+        board.set("off")
+        if _RUN["overlay"] is not None:
+            _RUN["overlay"].stop()
+        return {"ok": True, "off": True, "note": "Hand Mouse's agent is off. Turn Listening on to bring it back."}
+
+    @api.tool(intent=AGENT_INTENT, listener=False)
+    def handmouse_agent_off() -> dict:
+        """Turn the Hand Mouse agent fully off: stops what it is doing, the mic, its speech and the on-screen bar."""
+        return turn_off()
+
+    api.register_panel_rpc("agent_off", lambda: turn_off("Turn off in the panel"))
+
     def listen(on: bool = False, chat_id: str = "") -> dict:
         cur = _LISTEN["listener"]
         if bool(setting("listen_on", False)) != bool(on):
@@ -735,6 +762,8 @@ def register_agent(api) -> None:
                 getattr(api, "release", lambda: None)()
             board.mic = False
             board.set("off")
+            if _RUN.get("stt") is not None:
+                _RUN["stt"].stop()  # the speech server only runs while listening
             return {"ok": True, "listening": False}
         if sys.platform != "win32":
             return {"ok": False, "error": "Push to talk is on Windows only."}
@@ -773,7 +802,10 @@ def register_agent(api) -> None:
             board.mic = True
             board.ready_line = ready_line()
             board.set("ready")
-            threading.Thread(target=warm_speech, daemon=True, name="handmouse-agent-warm").start()
+            threading.Thread(target=warm_fast_speech, daemon=True, name="handmouse-agent-warm").start()
+            if setting("bar_off", False):
+                agent_settings({"bar_off": False})  # turning listening on brings the bar back
+            board.pinned = True
             ensure_bar()
             getattr(api, "keep_alive", lambda _r: None)("push to talk")
         return {"ok": True, "listening": True, "talk_key": talk, "chat_id": _LISTEN["chat"] or "(Hand Mouse voice chat)",
@@ -853,7 +885,9 @@ def register_agent(api) -> None:
                 "mic": {"level": round(getattr(lst, "level_now", 0.0), 3), "peak": round(getattr(lst, "peak", 0.0), 3),
                         "threshold": round(getattr(lst, "threshold", 0.0), 3), "turns": getattr(lst, "turns", 0),
                         "dropped": getattr(lst, "dropped", 0)} if lst is not None else None,
-                "live_words": {"on": _RUN.get("live_stt"), "last_s": _RUN.get("partial_s")},
+                "live_words": {"on": not _RUN.get("live_off"), "last_s": _RUN.get("partial_s")},
+                "speech": {"fast_ready": speech.ready(speech_root()), "setup": _RUN.get("stt_setup"),
+                           "running": bool(_RUN.get("stt") is not None and _RUN["stt"].running())},
                 "voice_last": getattr(_RUN["speaker"], "last", None) if _RUN["speaker"] is not None else None,
                 "last_talk": read_local("last_talk.json")}
 
@@ -873,6 +907,8 @@ def register_agent(api) -> None:
         try:
             if setting("listen_on", False):
                 listen(True)
+            elif setting("bar_off", False):
+                board.pinned = False  # turned off last time: stays off until listening is turned on
             else:
                 ensure_bar()
         except Exception as exc:  # a mic or bar that can't start never stops the plugin loading

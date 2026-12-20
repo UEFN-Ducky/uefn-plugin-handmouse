@@ -73,13 +73,18 @@ def bar_lines(view, n=64, keep=3):
     return rows[-7:]
 
 
+def close_box(W):
+    """The X at the right edge: the whole agent off (mic, speech and this bar)."""
+    return (W - 44, 15, W - 16, 43)
+
+
 def stop_box(W):
-    return (W - 96, 15, W - 18, 43)
+    return (W - 130, 15, W - 52, 43)
 
 
 def mic_box(W, stoppable):
-    """The Mic on/off switch: left of Stop while Stop shows, else at the right edge."""
-    right = stop_box(W)[0] - 8 if stoppable else W - 18
+    """The Mic on/off switch: left of Stop while Stop shows, else left of the X."""
+    right = stop_box(W)[0] - 8 if stoppable else close_box(W)[0] - 8
     return (right - 92, 15, right, 43)
 
 
@@ -99,7 +104,8 @@ def selftest():
     assert title({"state": "acting", "line": "Clicking Build Verse"}) == ("Working", "Clicking Build Verse")
     assert not visible({"state": "off", "transcript": []}, 0)
     assert visible({"state": "off", "pinned": True, "transcript": []}, 0)
-    assert mic_box(600, True)[2] < stop_box(600)[0] and mic_box(600, False)[2] == 600 - 18
+    assert mic_box(600, True)[2] < stop_box(600)[0] and stop_box(600)[2] < close_box(600)[0]
+    assert mic_box(600, False)[2] < close_box(600)[0] and close_box(600)[2] < 600  # the X never hides under Stop
     assert visible({"state": "off", "transcript": [{"who": "you", "text": "hi", "t": 95}]}, 100)
     assert wrap("aa bb cc", 5) == ["aa bb", "cc"]
     rows = bar_lines({"transcript": [{"who": "you", "text": "open the build menu", "t": 0},
@@ -184,8 +190,11 @@ def main(folder, parent):
              "mic_box": None, "last_parent": 0.0}
 
     def on_click(e):
-        b, m = state["stop_box"], state["mic_box"]
-        if b and b[0] <= e.x <= b[2] and b[1] <= e.y <= b[3]:
+        b, m, x = state["stop_box"], state["mic_box"], close_box(W)
+        if x[0] <= e.x <= x[2] and x[1] <= e.y <= x[3]:
+            with open(os.path.join(folder, "hud_mic"), "w") as fh:  # the plugin turns everything off
+                fh.write("close")
+        elif b and b[0] <= e.x <= b[2] and b[1] <= e.y <= b[3]:
             with open(folder_stop, "w") as fh:
                 fh.write("1")
         elif m and m[0] <= e.x <= m[2] and m[1] <= e.y <= m[3]:
@@ -227,7 +236,7 @@ def main(folder, parent):
         head, line = title(v)
         c.create_text(x, 29, text=head, anchor="w", fill=FG, font=f_head)
         lx = x + f_head.measure(head) + 10
-        room = W - lx - (210 if st in STOPPABLE else 120)
+        room = W - lx - (244 if st in STOPPABLE else 154)
         if line and room > 40:
             while line and f_line.measure(line) > room:
                 line = line[:-2]
@@ -239,11 +248,14 @@ def main(folder, parent):
         c.create_oval(mb[0] + 12, 25, mb[0] + 20, 33, fill="#22c55e" if on else MUTED, outline="")
         c.create_text(mb[0] + 54, 29, text="Mic on" if on else "Mic off", fill=FG if on else MUTED, font=f_line)
         state["mic_box"] = mb
+        xb = close_box(W)
+        rrect(c, *xb, 13, fill="#24242c", outline=EDGE)
+        c.create_text((xb[0] + xb[2]) / 2, 29, text="✕", fill=MUTED, font=f_line)
         if st in STOPPABLE:
             b = stop_box(W)
             rrect(c, *b, 13, fill="#3b1a22", outline="#7f1d1d")
             c.create_text((b[0] + b[2]) / 2, 29, text="Stop", fill="#fca5a5", font=f_head)
-            c.create_text(W - 57, 50, text="Esc Esc", fill=MUTED, font=f_small)
+            c.create_text((b[0] + b[2]) / 2, 50, text="Esc Esc", fill=MUTED, font=f_small)
             state["stop_box"] = b
         y = 66
         for who, text in rows:

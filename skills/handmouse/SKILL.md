@@ -39,6 +39,8 @@ The chat agent plans; these tools are its eyes and hands on this PC. Windows onl
   - `needs_confirmation` back: the action can't be undone (publish, delete, send, pay, passwords, destructive commands). Ask the person; call again with `confirmed=true` only on their yes.
   - In rehearse (or when the mode forbids the rung) it returns `would` and `note` instead of acting: tell the person what it would do.
 - `handmouse_agent_stop()`: stop now and let go of every held key and button.
+- `handmouse_agent_off()`: the whole agent off (its run, the mic, its speech and the on-screen bar) when the person says to turn it off.
+- Voice turns use Hand Mouse's own small offline speech model (set up once, about 68 MB), not Ducky's dictation.
   - Back with `stopped: true` from `handmouse_agent_act`: the person pressed Stop (the bar's button, Esc twice, the panic key or said "stop"). Don't go on with the task; ask them what to do next.
 - `handmouse_agent_show(kind, target?, text?, x?, y?)`: guide without acting, for "show me where" questions. kind `point` (a pulsing pointer), `box` (outline a control) or `note` (a label), on a control named in words or x, y on the last look image; `clear` removes them.
 

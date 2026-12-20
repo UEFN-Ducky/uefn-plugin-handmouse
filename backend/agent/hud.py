@@ -182,9 +182,10 @@ class Overlay:
 
     POLL_S = 0.03
 
-    def __init__(self, board: Board, on_stop, panic_vk: int = 0x7B, on_mic=None):
+    def __init__(self, board: Board, on_stop, panic_vk: int = 0x7B, on_mic=None, on_close=None):
         self.board, self.on_stop, self.panic_vk = board, on_stop, panic_vk
         self.on_mic = on_mic  # on_mic(True/False): the bar's Mic switch was clicked
+        self.on_close = on_close  # on_close(): the bar's close button: everything off
         self.proc: subprocess.Popen | None = None
         self.done = threading.Event()
         self.thread: threading.Thread | None = None
@@ -233,10 +234,12 @@ class Overlay:
             reason = ""
             if mic_file.exists():
                 try:
-                    want = mic_file.read_text(encoding="utf-8").strip() == "on"
+                    said = mic_file.read_text(encoding="utf-8").strip()
                     mic_file.unlink(missing_ok=True)
-                    if self.on_mic is not None:
-                        threading.Thread(target=self.on_mic, args=(want,), daemon=True).start()
+                    if said == "close" and self.on_close is not None:
+                        threading.Thread(target=self.on_close, daemon=True).start()
+                    elif said != "close" and self.on_mic is not None:
+                        threading.Thread(target=self.on_mic, args=(said == "on",), daemon=True).start()
                 except OSError:
                     pass  # the bar is still writing it: next poll
             if stop_file.exists():

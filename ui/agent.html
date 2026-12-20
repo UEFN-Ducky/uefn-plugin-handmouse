@@ -47,6 +47,7 @@
     <h1>Hand Mouse agent</h1>
     <div id="modeBox"></div>
     <button class="dk-btn dk-btn--danger" id="stop" title="Stops typing at once and lets go of every held key">Stop</button>
+    <button class="dk-btn" id="off" title="Turns the agent fully off: the mic, its speech and the bar at the top of the screen">Turn off</button>
   </div>
   <div class="hint" id="modeHint"></div>
   <div class="dk-error" id="err" hidden><div class="dk-error__title">Something went wrong</div><div id="errText"></div></div>
@@ -291,6 +292,11 @@
     $("stop").addEventListener("click", async () => {
       const r = await rpc("agent_stop");
       $("modeHint").textContent = r.ok ? `Stopped${r.released && r.released.length ? ", let go of " + r.released.join(", ") : ""}.` : r.error;
+    });
+    $("off").addEventListener("click", async () => {
+      const r = await rpc("agent_off");
+      $("modeHint").textContent = r.ok ? r.note : r.error;
+      await refresh();
     });
     $("point").addEventListener("click", async () => {
       $("pointLine").textContent = "Reading…";
