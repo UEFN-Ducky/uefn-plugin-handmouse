@@ -59,13 +59,17 @@ def wrap(text, n):
 
 
 def bar_lines(view, n=64, keep=3):
-    """The last turns for under the bar: [(who, text)], newest last."""
+    """The last turns for under the bar: [(who, text)], newest last. Your words so far while you talk
+    come last, so you see them as they are heard."""
+    turns = [("You" if r["who"] == "you" else "Ducky", r["text"]) for r in (view.get("transcript") or [])[-keep:]]
+    live = view.get("partial") if view.get("state") in ("listening", "sending") else ""
+    if live:
+        turns.append(("You", live + " …"))
     rows = []
-    for r in (view.get("transcript") or [])[-keep:]:
-        who = "You" if r["who"] == "you" else "Ducky"
-        for i, part in enumerate(wrap(r["text"], n)[:3]):
+    for who, text in turns:
+        for i, part in enumerate(wrap(text, n)[:4 if who == "Ducky" else 3]):
             rows.append((who if i == 0 else "", part))
-    return rows[-5:]
+    return rows[-7:]
 
 
 def pointer_on(view, now):
@@ -88,6 +92,8 @@ def selftest():
     rows = bar_lines({"transcript": [{"who": "you", "text": "open the build menu", "t": 0},
                                      {"who": "ducky", "text": "On it.", "t": 1}]})
     assert rows == [("You", "open the build menu"), ("Ducky", "On it.")]
+    assert bar_lines({"state": "listening", "partial": "open the", "transcript": []}) == [("You", "open the …")]
+    assert bar_lines({"state": "done", "partial": "open the", "transcript": []}) == []
     assert pointer_on({"state": "acting", "point": [5, 6], "t": 0}, 100) == (5, 6)
     assert pointer_on({"state": "done", "point": [5, 6], "t": 0}, 100) is None
     print("hud selftest ok")

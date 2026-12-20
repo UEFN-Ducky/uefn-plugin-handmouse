@@ -34,6 +34,20 @@ def test_tool_lines():
     assert live.tool_line("workspace_search") == "Using search."
 
 
+def test_question_cards_are_spoken_and_voices_route():
+    card = {"role": "tool", "name": "mcp__uefn__ducky_ask_user", "ts": 9,
+            "content": '{"questions": [{"id": "a", "prompt": "Close the \\"overlay\\"?"}]}'}
+    assert live.asked(card) == 'Close the "overlay"?'
+    assert live.asked({"role": "tool", "name": "ducky_ask_user"}) == live.ASK_FALLBACK
+    assert live.asked({"role": "tool", "name": "workspace_search"}) is None
+    f = live.Follower()
+    f.start([])
+    assert f.step([card]) == [("ask", 'Close the "overlay"?')]
+    seen = []
+    assert live.synth(lambda t, v: seen.append((t, v)) or {"ok": True}, "hi", "Microsoft Aria")["ok"]
+    assert seen == [("hi", "Microsoft Aria")]  # a Windows voice name goes to Windows speech
+
+
 def test_follower_reads_only_new_words_and_steps():
     f = live.Follower()
     old = [{"role": "user", "content": "hi", "ts": 1}, {"role": "assistant", "content": "Hello there.", "ts": 2}]

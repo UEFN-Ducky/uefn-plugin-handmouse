@@ -104,8 +104,27 @@ def register_agent(api) -> None:
                 elif board.snapshot()["state"] == "speaking":
                     board.set("thinking" if _RUN["follow"] else board.base)
 
-            _RUN["speaker"] = live.Speaker(plugin_api._run, on_speaking, str(setting("voice", "") or ""))
+            _RUN["speaker"] = live.Speaker(lambda text, v: live.synth(plugin_api._run, text, v), on_speaking,
+                                           str(setting("voice", "") or ""))
         return _RUN["speaker"]
+
+    def voices() -> dict:
+        """Every voice this Ducky speaks with: Windows' own, then each TTS plugin's (as live chat lists them)."""
+        from backend import plugin_api
+        rows, errors = [{"id": "", "label": "Windows default"}], []
+        if sys.platform == "win32":
+            win = plugin_api._run("", "") or {}
+            rows += [{"id": v["id"], "label": f"{v.get('label') or v['id']} ({v.get('lang') or 'Windows'})"}
+                     for v in win.get("voices") or [] if isinstance(v, dict) and v.get("id")]
+            if not win.get("ok"):
+                errors.append(str(win.get("error") or "Windows voices failed."))
+        try:
+            rows += live.plugin_voices()
+        except Exception as exc:  # an older Ducky: Windows voices only
+            errors.append(f"Plugin voices: {str(exc)[:120]}")
+        return {"ok": True, "voices": rows, "current": str(setting("voice", "") or ""), "errors": errors}
+
+    api.register_panel_rpc("agent_voices", lambda: voices())
 
     def talk_back() -> bool:
         return bool(setting("talk_back", True))
@@ -219,6 +238,9 @@ def register_agent(api) -> None:
                 _RUN["overlay"] = None  # rebuilt with the new panic key on the next bar
                 if listening():
                     ensure_bar()
+            if "voice" in changes:
+                speaker().voice = changes["voice"]
+                speaker().say("This is how I sound now.")  # hear the pick at once
             if listening() and ({"talk_key", "talk_mode"} & changes.keys()):
                 chat = _LISTEN.get("chat", "")
                 listen(False)
@@ -229,7 +251,7 @@ def register_agent(api) -> None:
 
     @api.tool(intent=AGENT_INTENT, listener=False)
     def handmouse_agent_settings(changes: dict | None = None) -> dict:
-        """Read the Hand Mouse agent's settings, or change some: panic_key (F12, PAUSE, END), talk_key (ctrl+alt+space, ctrl+shift+space, f8), allow_drive (bool), action_speed (deliberate, balanced, fast), talk_mode (push, hands_free), talk_back (bool), show_bar (bool), voice (Windows voice name, '' = default). Change allow_drive only when the person asks."""
+        """Read the Hand Mouse agent's settings, or change some: panic_key (F12, PAUSE, END), talk_key (ctrl+alt+space, ctrl+shift+space, f8), allow_drive (bool), action_speed (deliberate, balanced, fast), talk_mode (push, hands_free), talk_back (bool), show_bar (bool), voice (a Windows voice name, plugin:<plugin id>:<voice id> for a TTS plugin's voice, '' = default; the panel's agent_voices lists them), own_cursor (bool). Change allow_drive only when the person asks."""
         return agent_settings(changes)
 
     api.register_panel_rpc("agent_settings", lambda patch=None: agent_settings(patch))
@@ -463,7 +485,10 @@ def register_agent(api) -> None:
                     api.log(f"follow chat: {str(exc)[:160]}")
                     continue
                 for kind, text in new:
-                    if kind == "say":
+                    if kind == "ask":  # a question card the person can't see: say it, they answer out loud
+                        board.say("ducky", text)
+                        speaker().say(text)
+                    elif kind == "say":
                         board.say("ducky", text)
                         if talk_back():
                             speaker().say(text)
@@ -488,6 +513,27 @@ def register_agent(api) -> None:
         except Exception as exc:  # no voice model set up: the agent takes every turn
             return {"ok": False, "action": "agent", "text": "", "error": str(exc)[:200]}
 
+    def panel_call(name: str, args: dict, timeout):
+        from backend.uefn_plugins.plugin_host import rust  # Ducky-Backend's panel methods
+
+        return rust.call(name, args, timeout=timeout)
+
+    def on_partial(pcm: bytes) -> None:
+        """Live words on the bar while the person talks: offline Whisper only (free and local)."""
+        if _RUN.get("live_stt") is None:
+            try:
+                _RUN["live_stt"] = bool(panel_call("voice_whisper_installed", {}, 10))
+            except Exception:
+                _RUN["live_stt"] = False
+        if not _RUN["live_stt"] or voice.peak_level(pcm) < voice.SILENT:
+            return
+        import base64
+        out = panel_call("voice_whisper_transcribe",
+                         {"b64_audio": base64.b64encode(voice.wav_bytes(pcm)).decode("ascii")}, 30) or {}
+        words = str(out.get("text") or "").strip()
+        if out.get("ok") and not voice.is_noise(words) and board.snapshot()["state"] == "listening":
+            board.set_partial(words)
+
     def on_talk(pcm: bytes, p: dict) -> None:
         result = {"t": time.time()}
         try:
@@ -495,21 +541,20 @@ def register_agent(api) -> None:
                 raise RuntimeError(p["error"])
             if len(pcm) < voice.RATE * 2 // 4:  # under a quarter second: a tap, not speech
                 raise RuntimeError("Too short: hold the talk key while you speak.")
+            if voice.peak_level(pcm) < voice.SILENT:
+                raise RuntimeError("Only silence: check your microphone (Windows sound settings, input device).")
             import base64
             from backend.voice.transcription import transcribe_audio
             board.set("sending", line="Hearing you")
             audio = base64.b64encode(voice.wav_bytes(pcm)).decode("ascii")
-            def panel_call(name: str, args: dict, timeout):
-                from backend.uefn_plugins.plugin_host import rust  # Ducky-Backend's panel methods
-
-                return rust.call(name, args, timeout=timeout)
-
             heard = voice.hear(audio, transcribe_audio, panel_call, note=lambda line: board.set("sending", line=line))
             if not heard.get("ok"):
                 raise RuntimeError(heard.get("error") or "Speech to text failed.")
+            if _RUN.get("live_stt") is False:
+                _RUN["live_stt"] = None  # offline speech may have just been set up: live words can start
             words = str(heard.get("text") or "").strip()
-            if not words:
-                raise RuntimeError("Heard nothing.")
+            if voice.is_noise(words):
+                raise RuntimeError("Heard no words: speak a little longer or closer to the mic.")
             board.say("you", words)
             if live.is_stop(words):
                 stop_agent("you said stop", cancel_chat=True)
@@ -578,7 +623,7 @@ def register_agent(api) -> None:
             hands_free = str(setting("talk_mode", "push")) == "hands_free"
             _LISTEN["listener"] = voice.Listener(
                 vks, on_talk, uia.element_at, held=(root / "talk_hold").exists, on_state=on_state,
-                on_level=board.set_level, hands_free=hands_free,
+                on_level=board.set_level, hands_free=hands_free, on_partial=on_partial,
                 muted=lambda: bool(_RUN["speaker"] is not None and _RUN["speaker"].busy)).start()
             board.set("ready")
             ensure_bar()

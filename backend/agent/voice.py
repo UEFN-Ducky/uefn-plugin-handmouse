@@ -20,6 +20,15 @@ RATE = 16000
 MAX_TALK_S = 60
 IDLE_S = 30 * 60
 POLL_S = 0.02
+PARTIAL_S = 1.2  # live words on the bar: the audio so far is transcribed this often while you talk
+SILENT = 0.03  # loudest 100 ms under this: the mic heard nothing
+# what Whisper writes for silence or noise; never a request on its own
+NOISE = {"you", "thank you", "thanks", "thanks for watching", "thank you for watching", "bye", "okay", "so",
+         "uh", "um", "hmm", "thank you very much", "please subscribe"}
+VOICE_NOTE = ("[Hand Mouse voice] The person is talking out loud and can't see or click this chat. Never use "
+              "ducky_ask_user or any question card: ask in one short sentence in your reply (say the choices "
+              "in words) and end your turn; their next voice message is the answer. Keep replies short: they are "
+              "spoken.")
 
 
 # ---------- pure ----------
@@ -41,6 +50,17 @@ def rms_level(pcm: bytes) -> float:
     a = array.array("h", pcm[: len(pcm) // 2 * 2])
     rms = math.sqrt(sum(s * s for s in a) / len(a))
     return min(1.0, rms / 4000.0)
+
+
+def peak_level(pcm: bytes, step: int = RATE * 2 // 10) -> float:
+    """Loudest 100 ms of the recording, 0..1."""
+    return max((rms_level(pcm[i:i + step]) for i in range(0, len(pcm), step)), default=0.0)
+
+
+def is_noise(words: str) -> bool:
+    """Whisper's words for silence ('you', 'Thank you.'), or nothing but punctuation."""
+    w = " ".join("".join(ch for ch in str(words or "").lower() if ch.isalnum() or ch.isspace()).split())
+    return not w or w in NOISE
 
 
 class Vad:
@@ -141,9 +161,9 @@ def compose_message(words: str, pointed: dict | None) -> str:
     words = " ".join(str(words or "").split())
     line = describe_pointed(pointed)
     if not line:
-        return words
+        return f"{words}\n\n{VOICE_NOTE}"
     return (f"{words}\n\n[Hand Mouse] The person was {line}. 'that' / 'this' / 'here' means it. "
-            "Act with the handmouse_agent_* tools (target it by that name, or look first).")
+            f"Act with the handmouse_agent_* tools (target it by that name, or look first).\n{VOICE_NOTE}")
 
 
 # ---------- Windows ----------
@@ -228,8 +248,9 @@ class Listener:
     Ends on stop() or after IDLE_S. state: ready | listening | sending, told to on_state as it changes."""
 
     def __init__(self, vks: list[int], on_talk, element_at=None, held=None, on_state=None, on_level=None,
-                 hands_free: bool = False, muted=None):
+                 hands_free: bool = False, muted=None, on_partial=None):
         self.vks, self.on_talk, self.element_at = vks, on_talk, element_at
+        self.on_partial, self._p_busy, self._p_at = on_partial, False, 0.0  # on_partial(pcm): live words
         self.held, self.on_state, self.on_level = held, on_state, on_level
         self.hands_free, self.muted = hands_free, muted  # muted(): Ducky is speaking, don't listen
         self.state, self.since = "ready", time.time()
@@ -273,6 +294,24 @@ class Listener:
         finally:
             self._set("off")
 
+    def _partial(self, pcm_parts: list[bytes]) -> None:
+        """Every PARTIAL_S while talking, the audio so far to on_partial on its own thread (one at a time)."""
+        now = time.monotonic()
+        if self.on_partial is None or self._p_busy or now - self._p_at < PARTIAL_S:
+            return
+        self._p_at, self._p_busy = now, True
+        pcm = b"".join(pcm_parts)
+
+        def run():
+            try:
+                self.on_partial(pcm)
+            except Exception:  # live words are a nicety: the final transcript still comes
+                pass
+            finally:
+                self._p_busy = False
+
+        threading.Thread(target=run, daemon=True, name="handmouse-agent-partial").start()
+
     def _level(self, chunks: list[bytes]) -> None:
         if chunks and self.on_level is not None:
             self.on_level(rms_level(chunks[-1]))
@@ -312,10 +351,11 @@ class Listener:
                     ev = "start" if pushed and turn is None else vad.step(1.0 if pushed else lvl, time.monotonic())
                     if turn is None and ev == "start":
                         turn = list(pre)
-                        self.last = time.monotonic()
+                        self.last = self._p_at = time.monotonic()
                         self._set("listening")
                     if turn is not None:
                         turn.append(ch)
+                        self._partial(turn)
                         if len(turn) * 0.1 > MAX_TALK_S:
                             ev = "end"
                     else:
@@ -349,7 +389,8 @@ class Listener:
                     pass
                 continue
             self._set("listening")
-            t0 = time.monotonic()
+            self._p_at = t0 = time.monotonic()
             while self._down(key) and time.monotonic() - t0 < MAX_TALK_S and not self.stop_ev.wait(POLL_S):
                 self._level(rec.pump())
+                self._partial(rec.chunks)
             self._finish(rec.stop())

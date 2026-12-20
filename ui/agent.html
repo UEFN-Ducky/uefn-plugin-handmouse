@@ -96,8 +96,8 @@
     <section class="dk-card dk-stack" data-live-id="settings">
       <div class="dk-card__title">Settings</div>
       <div class="dk-stack" id="setBox"></div>
-      <label class="hint" for="voice">Windows voice (empty = the default one)</label>
-      <input class="dk-input" id="voice" maxlength="100" placeholder="e.g. Microsoft Aria">
+      <div class="dk-stack"><div class="hint">Voice (what the agent talks with)</div><div id="voiceBox"></div>
+        <div class="hint" id="voiceHint"></div></div>
     </section>
   </div>
 </div>
@@ -145,7 +145,8 @@
       acting: "Working", paused: "Paused: you have the mouse", stopped: "Stopped", done: "Done", needs_ok: "Needs your OK" }[ts] || ts;
     $("talkStateText").replaceChildren(document.createTextNode(head));
     if (busy && lv.line) { const s = document.createElement("div"); s.className = "sub"; s.textContent = lv.line; $("talkStateText").append(s); }
-    renderConvo(lv.transcript || []);
+    const heard = (["listening", "sending"].includes(lv.state) && lv.partial) ? [{ who: "you", text: lv.partial + " …", live: true }] : [];
+    renderConvo((lv.transcript || []).concat(heard));
     const lt = st.last_talk;
     $("talkLast").className = "line " + (lt ? (lt.ok ? "good" : "bad") : "");
     $("talkLast").textContent = !lt ? "" : lt.ok ? `Sent (${lt.seconds} s)${lt.pointed ? ", " + lt.pointed : ""}.` : `Last try: ${lt.error}`;
@@ -156,6 +157,7 @@
     $("convo").replaceChildren(...rows.map((r) => {
       const d = document.createElement("div"), who = document.createElement("b"), t = document.createElement("span");
       d.className = "turn " + (r.who === "you" ? "you" : "ducky");
+      if (r.live) d.style.opacity = ".7";
       who.textContent = r.who === "you" ? "You" : "Ducky";
       t.textContent = r.text;
       d.append(who, t);
@@ -205,7 +207,18 @@
   function applySettings(s) {
     prefs = s || {};
     for (const k in ctl) if (k in prefs) ctl[k].set(prefs[k]);
-    if (document.activeElement !== $("voice")) $("voice").value = prefs.voice || "";
+  }
+
+  // every voice this Ducky has: Windows' own and each TTS plugin's; picking one says a line in it
+  async function buildVoices() {
+    const r = await rpc("agent_voices");
+    const list = (r.ok && r.voices) || [{ id: "", label: "Windows default" }];
+    const cur = (r.ok && r.current) || prefs.voice || "";
+    if (cur && !list.some((v) => v.id === cur)) list.push({ id: cur, label: cur + " (not found)" });
+    ctl.voice = DuckyKit.dropdown({ label: "Voice", value: cur, options: list.map((v) => ({ value: v.id, label: v.label })),
+      onChange: (v) => saveSettings({ voice: v }) });
+    $("voiceBox").replaceChildren(ctl.voice.el);
+    $("voiceHint").textContent = r.ok ? `${list.length - 1} voices. Add more in Windows Settings → Time & language → Speech, or with a voice plugin from the Store.` : (r.error || "");
   }
 
   async function saveSettings(patch) {
@@ -232,8 +245,7 @@
         $("setBox").append(row);
       }
     }
-    $("voice").addEventListener("change", () => saveSettings({ voice: $("voice").value.trim() }));
-    rpc("agent_settings").then((r) => { if (r.ok) applySettings(r.settings); });
+    rpc("agent_settings").then((r) => { if (r.ok) applySettings(r.settings); buildVoices(); });
   }
 
   async function setMode(v) {

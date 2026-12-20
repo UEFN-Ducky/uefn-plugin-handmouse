@@ -84,6 +84,7 @@ class Board:
         self.transcript: list[dict] = []
         self.marks: list[dict] = []
         self.level = 0.0
+        self.partial = ""  # your words so far while you talk
         self.speed = "balanced"
 
     def set(self, state: str, **fields) -> dict:
@@ -95,7 +96,15 @@ class Board:
             self.view = {"state": state, "t": time.time(), **{k: v for k, v in fields.items() if v is not None}}
             if state != "listening":
                 self.level = 0.0
+            if state not in ("listening", "sending"):
+                self.partial = ""
         return self.write()
+
+    def set_partial(self, text: str) -> None:
+        """Live words while the person talks ('' clears them); shown as their line in progress."""
+        with self.lock:
+            self.partial = " ".join(str(text or "").split())[:LINE_MAX]
+        self.write()
 
     def set_level(self, level: float) -> None:
         """Mic loudness 0..1 while listening (the bar's level meter); written by the next set/write."""
@@ -135,7 +144,7 @@ class Board:
         with self.lock:
             v = settle(self.view, self.base, now)
             self.view = v
-            return {**v, "base": self.base, "level": round(self.level, 3), "speed": self.speed,
+            return {**v, "base": self.base, "level": round(self.level, 3), "speed": self.speed, "partial": self.partial,
                     "glide_s": speed(self.speed)["glide_s"], "transcript": list(self.transcript),
                     "marks": [m for m in self.marks if m["until"] > now], "now": now}
 

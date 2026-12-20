@@ -35,6 +35,46 @@ SPOKEN_TOOLS = {  # tool -> what is said while it runs ('' = stay quiet; the bar
     "uefn_popups": "Checking for popups.",
 }
 QUIET_PREFIXES = ("ducky_plan_", "skill_", "ducky_get_", "ToolSearch", "project_memory_", "ducky_rename")
+ASK_TOOLS = ("ducky_ask_user", "AskUserQuestion")
+ASK_FALLBACK = "I asked you something in the chat. Just tell me your answer out loud."
+PLUGIN_VOICE = "plugin:"  # voice ids from a TTS plugin: plugin:<plugin id>:<its voice id>
+EXT = {"audio/mpeg": ".mp3", "audio/mp3": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/wave": ".wav"}
+
+
+def asked(row: dict) -> str | None:
+    """A question-card tool row -> the words to say for it, else None."""
+    name = str(row.get("name") or "")
+    if not name.endswith(ASK_TOOLS):
+        return None
+    m = re.search(r'"prompt"\s*:\s*"((?:[^"\\]|\\.)*)"', str(row.get("content") or row.get("arguments") or ""))
+    return m.group(1).replace('\\"', '"') if m else ASK_FALLBACK
+
+
+def synth(windows_run, text: str, voice: str) -> dict:
+    """Speech for one line: a TTS plugin's voice (plugin:<id>:<voice>) or a Windows voice by name."""
+    if str(voice or "").startswith(PLUGIN_VOICE):
+        _, pid, vid = (voice.split(":", 2) + ["", ""])[:3]
+        from backend.uefn_plugins.plugin_host.llm import tts_work
+        return tts_work(pid, text, vid)
+    return windows_run(text, voice)
+
+
+def plugin_voices() -> list[dict]:
+    """Voices the enabled TTS plugins offer (the ones they list in plugin.json and the ones they list live)."""
+    from backend.uefn_plugins.plugin_host.lifecycle import is_plugin_enabled
+    from backend.uefn_plugins.plugin_host.llm import tts_voices_work
+    from backend.uefn_plugins.plugin_host.state import _CONTRIBUTIONS, _TTS_VOICE_LISTERS
+    found: list[tuple[str, str, str]] = [(str(v.get("plugin_id") or ""), str(v.get("id") or ""), str(v.get("label") or ""))
+                                         for v in _CONTRIBUTIONS.get("tts_voices") or [] if isinstance(v, dict)]
+    for pid in list(_TTS_VOICE_LISTERS):
+        found += [(pid, str(v.get("id") or ""), str(v.get("label") or "")) for v in tts_voices_work(pid).get("voices") or []]
+    rows, seen = [], set()
+    for pid, vid, label in found:
+        key = f"{PLUGIN_VOICE}{pid}:{vid}"
+        if pid and vid and key not in seen and is_plugin_enabled(pid):
+            seen.add(key)
+            rows.append({"id": key, "label": f"{label or vid} ({pid})"})
+    return rows
 
 
 def is_stop(text: str) -> bool:
@@ -110,8 +150,11 @@ class Follower:
                 if k not in self.seen:
                     self.seen.add(k)
                     self.last_change = now
+                    q = asked(r)
                     line = tool_line(r.get("name", ""))
-                    if line:
+                    if q:
+                        events.append(("ask", q))
+                    elif line:
                         events.append(("tool", line))
                 continue
             if r.get("role") != "assistant":
@@ -164,13 +207,34 @@ class Speaker:
             import winsound
             winsound.PlaySound(None, winsound.SND_PURGE)
 
-    def _play(self, wav: bytes) -> None:
+    def _play_mci(self, path: str) -> None:
+        """MP3 and other non-WAV speech (TTS plugins) through Windows' own MCI player."""
+        import ctypes
+        mci = ctypes.windll.winmm.mciSendStringW
+        if mci(f'open "{path}" type mpegvideo alias hmvoice', None, 0, None):
+            return
+        try:
+            mci("play hmvoice", None, 0, None)
+            buf, t0 = ctypes.create_unicode_buffer(32), time.monotonic()
+            while not self.cut.is_set() and time.monotonic() - t0 < 300:
+                mci("status hmvoice mode", buf, 32, None)
+                if buf.value != "playing" and time.monotonic() - t0 > 0.3:
+                    break
+                time.sleep(0.05)
+        finally:
+            mci("close hmvoice", None, 0, None)
+
+    def _play(self, data: bytes, mime: str = "audio/wav") -> None:
         import wave
         import winsound
-        fd, path = tempfile.mkstemp(suffix=".wav", prefix="hm-voice-")
+        ext = EXT.get(str(mime or "").split(";")[0].strip().lower(), ".mp3")
+        fd, path = tempfile.mkstemp(suffix=ext, prefix="hm-voice-")
         try:
             with os.fdopen(fd, "wb") as fh:
-                fh.write(wav)
+                fh.write(data)
+            if ext != ".wav":
+                self._play_mci(path)
+                return
             with wave.open(path) as w:
                 secs = w.getnframes() / float(w.getframerate() or 1)
             winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
@@ -196,7 +260,7 @@ class Speaker:
                 self.busy = True
                 if self.on_speaking:
                     self.on_speaking(True, line)
-                self._play(base64.b64decode(out["audio_base64"]))
+                self._play(base64.b64decode(out["audio_base64"]), str(out.get("mime") or "audio/wav"))
             except Exception:  # a line that can't be spoken is still on the bar
                 pass
             finally:

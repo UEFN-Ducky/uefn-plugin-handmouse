@@ -26,7 +26,17 @@ def test_describe_pointed():
 def test_compose_message_keeps_words_and_adds_target():
     msg = voice.compose_message("  click   that ", POINTED)
     assert msg.startswith("click that\n\n[Hand Mouse]") and "Build Verse" in msg
-    assert voice.compose_message("hello", None) == "hello"
+    assert voice.compose_message("hello", None).startswith("hello\n\n")
+    assert "ducky_ask_user" in msg and "ducky_ask_user" in voice.compose_message("hello", None)  # never a card
+
+
+def test_silence_and_whisper_noise_are_dropped():
+    import struct
+    quiet, loud = bytes(voice.RATE * 2), struct.pack("<h", 6000) * voice.RATE
+    assert voice.peak_level(quiet) < voice.SILENT < voice.peak_level(quiet + loud)
+    for w in ("you", " You. ", "Thank you.", "...", "", "Thanks for watching!"):
+        assert voice.is_noise(w), w
+    assert not voice.is_noise("open the build menu") and not voice.is_noise("thank you, now build verse")
 
 
 def test_listener_talk_gesture_and_states():
