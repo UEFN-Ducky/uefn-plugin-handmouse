@@ -27,6 +27,7 @@ _RUN: dict = {"overlay": None, "speaker": None, "follow": None, "chat": "", "sto
 CHAT_KEY = "agent.local.chat"
 STOP_HOLD_S = 20  # after a Stop, actions wait this long unless the person talks again
 LIVE_WORDS_MAX_S = 2.5  # a live-words transcription slower than this turns them off (they'd lag the PC)
+STT_TRIES = 4  # a turn's transcription retried this often when Ducky's 30 s request cut ends it
 
 
 def unload() -> None:
@@ -564,19 +565,40 @@ def register_agent(api) -> None:
 
         return rust.call(name, args, timeout=timeout)
 
-    def on_partial(pcm: bytes) -> None:
-        """Live words on the bar while the person talks: offline Whisper only (free and local)."""
-        if _RUN.get("live_stt") is None:
+    def warm_speech() -> None:
+        """Load offline Whisper now (Ducky loads it in the background when asked if it's installed) and
+        say so on the bar until a tiny clip comes back, so the first turn doesn't hit the 30 s cut."""
+        try:
+            if not panel_call("voice_whisper_installed", {}, 15):
+                return
+        except Exception:
+            return  # no offline speech in this Ducky: OpenAI or setup happens on the first turn
+        clip = base64.b64encode(voice.wav_bytes(bytes(voice.RATE // 2 * 2))).decode("ascii")
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline and listening():
+            if board.snapshot()["state"] == "ready":
+                board.set("ready", line="Loading offline speech… (first time after Ducky starts)")
             try:
-                _RUN["live_stt"] = bool(panel_call("voice_whisper_installed", {}, 10))
+                panel_call("voice_whisper_transcribe", {"b64_audio": clip}, 35)
+                break
             except Exception:
-                _RUN["live_stt"] = False
-        if not _RUN["live_stt"] or voice.peak_level(pcm) < voice.SILENT:
+                time.sleep(2)  # still loading behind Ducky's 30 s cut: ask again
+        if board.snapshot()["state"] == "ready":
+            board.set("ready", line="Just talk" if str(setting("talk_mode", "hands_free")) == "hands_free" else "Ready")
+
+    def on_partial(pcm: bytes) -> None:
+        """Live words on the bar while the person talks: offline Whisper, and only once a whole turn came
+        back fast (each live try is a full transcription in Whisper's one queue: slow ones would pile up)."""
+        if not _RUN.get("live_stt") or _RUN.get("final_busy") or voice.peak_level(pcm) < voice.SILENT:
             return
-        import base64
         t0 = time.monotonic()
-        out = panel_call("voice_whisper_transcribe",
-                         {"b64_audio": base64.b64encode(voice.wav_bytes(voice.boost(pcm))).decode("ascii")}, 30) or {}
+        try:
+            out = panel_call("voice_whisper_transcribe",
+                             {"b64_audio": base64.b64encode(voice.wav_bytes(voice.boost(pcm))).decode("ascii")}, 30) or {}
+        except Exception as exc:
+            _RUN["live_stt"] = False  # a timeout or error: no more live tries this session
+            api.log(f"live words off: {str(exc)[:120]}")
+            return
         _RUN["partial_s"] = round(time.monotonic() - t0, 2)
         if _RUN["partial_s"] > LIVE_WORDS_MAX_S:
             _RUN["live_stt"] = False  # this PC transcribes too slowly for live words: they'd lag everything
@@ -599,12 +621,21 @@ def register_agent(api) -> None:
             board.set("sending", line="Hearing you")
             audio = base64.b64encode(voice.wav_bytes(voice.boost(pcm))).decode("ascii")
             t0 = time.monotonic()
-            heard = voice.hear(audio, transcribe_audio, panel_call, note=lambda line: board.set("sending", line=line))
+            _RUN["final_busy"] = True
+            try:
+                for attempt in range(STT_TRIES):  # Ducky cuts a request at 30 s while Whisper loads or works
+                    heard = voice.hear(audio, transcribe_audio, panel_call,
+                                       note=lambda line: board.set("sending", line=line))
+                    if heard.get("ok") or "timed out" not in str(heard.get("error") or ""):
+                        break
+                    board.set("sending", line=f"Offline speech is still working ({attempt + 2}/{STT_TRIES})")
+            finally:
+                _RUN["final_busy"] = False
             if not heard.get("ok"):
                 raise RuntimeError(heard.get("error") or "Speech to text failed.")
             result["stt_s"] = round(time.monotonic() - t0, 2)
-            if _RUN.get("live_stt") is False and "partial_s" not in _RUN:
-                _RUN["live_stt"] = None  # offline speech may have just been set up: live words can start
+            if result["stt_s"] <= LIVE_WORDS_MAX_S and "partial_s" not in _RUN:
+                _RUN["live_stt"] = True  # this PC transcribes fast enough: live words from the next turn
             words = str(heard.get("text") or "").strip()
             if voice.is_noise(words):
                 raise RuntimeError("Heard no words: speak a little longer or closer to the mic.")
@@ -687,6 +718,7 @@ def register_agent(api) -> None:
                 muted=lambda: bool(_RUN["speaker"] is not None and _RUN["speaker"].busy)).start()
             board.mic = True
             board.set("ready", line="Just talk" if hands_free else f"Hold {talk} to talk")
+            threading.Thread(target=warm_speech, daemon=True, name="handmouse-agent-warm").start()
             ensure_bar()
             getattr(api, "keep_alive", lambda _r: None)("push to talk")
         return {"ok": True, "listening": True, "talk_key": talk, "chat_id": _LISTEN["chat"] or "(Hand Mouse voice chat)",
