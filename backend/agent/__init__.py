@@ -641,7 +641,9 @@ def register_agent(api) -> None:
             ensure_bar()
             getattr(api, "keep_alive", lambda _r: None)("push to talk")
         return {"ok": True, "listening": True, "talk_key": talk, "chat_id": _LISTEN["chat"] or "(Hand Mouse voice chat)",
-                "note": f"Hold {talk}, speak, let go. It turns itself off after {voice.IDLE_S // 60} idle minutes."}
+                "note": "Hands-free: just talk; it stays on until turned off (here or the bar's Mic switch)."
+                if str(setting("talk_mode", "hands_free")) == "hands_free" else
+                f"Hold {talk}, speak, let go. It turns itself off after {voice.IDLE_S // 60} idle minutes."}
 
     @api.tool(intent=AGENT_INTENT, listener=False)
     def handmouse_agent_listen(on: bool = False, chat_id: str = "") -> dict:
