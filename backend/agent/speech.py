@@ -28,18 +28,26 @@ MODEL = "ggml-base.en-q5_1.bin"
 MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/" + MODEL
 MODEL_SHA = "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f"
 MODEL_BYTES = 59_721_011
+# Silero voice detection inside the server: noise and silence are skipped (0.3 s, not 2-20 s of made-up words)
+VAD = "ggml-silero-v5.1.2.bin"
+VAD_URL = "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/" + VAD
+VAD_SHA = "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf"
+VAD_BYTES = 885_098
 SERVER = "whisper-server.exe"
 NEED = (SERVER, "whisper.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu-x64.dll")
-SETUP_MB = (RUNTIME_BYTES + MODEL_BYTES) // 1_000_000
+SETUP_MB = (RUNTIME_BYTES + MODEL_BYTES + VAD_BYTES) // 1_000_000
 LOAD_S = 30  # the small model loads in a few seconds even from a cold disk
-TURN_S = 20  # one phrase never takes this long on this model: past it the server is stuck
+WARM_S = 120  # the very first pass on a busy PC (a game running) can take a minute; later ones take 1-3 s
+TURN_S = 45  # a phrase on a warm server; past it the server is stuck and starts fresh
+WARMUP = Path(__file__).with_name("warmup.wav")  # 'Hello there.' at 16 kHz: warms the model before your first turn
 LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # loopback: never through a system proxy
 
 
 def ready(root: Path) -> bool:
     root = Path(root)
-    m = root / MODEL
-    return m.is_file() and m.stat().st_size == MODEL_BYTES and all((root / n).is_file() for n in NEED)
+    m, v = root / MODEL, root / VAD
+    return (m.is_file() and m.stat().st_size == MODEL_BYTES and v.is_file() and v.stat().st_size == VAD_BYTES
+            and all((root / n).is_file() for n in NEED))
 
 
 def threads() -> int:
@@ -88,7 +96,7 @@ def install(root: Path, progress=lambda share: None) -> None:
     """The server and the model into root (about 68 MB, once). progress(0..1) as it downloads."""
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
-    total = RUNTIME_BYTES + MODEL_BYTES
+    total = RUNTIME_BYTES + MODEL_BYTES + VAD_BYTES
     if not all((root / n).is_file() for n in NEED):
         zpath = root / "runtime.zip"
         _download(RUNTIME_URL, zpath, RUNTIME_BYTES, RUNTIME_SHA, progress, 0, total)
@@ -101,6 +109,9 @@ def install(root: Path, progress=lambda share: None) -> None:
     m = root / MODEL
     if not (m.is_file() and m.stat().st_size == MODEL_BYTES):
         _download(MODEL_URL, m, MODEL_BYTES, MODEL_SHA, progress, RUNTIME_BYTES, total)
+    v = root / VAD
+    if not (v.is_file() and v.stat().st_size == VAD_BYTES):
+        _download(VAD_URL, v, VAD_BYTES, VAD_SHA, progress, RUNTIME_BYTES + MODEL_BYTES, total)
     progress(1.0)
 
 
@@ -143,6 +154,7 @@ class Server:
         self.port = 0
         self.start_lock = threading.Lock()
         self.ask_lock = threading.Lock()
+        self.warm = False  # one real pass done: turns now take seconds
 
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -157,8 +169,8 @@ class Server:
                 s.bind(("127.0.0.1", 0))
                 port = s.getsockname()[1]
             proc = subprocess.Popen(
-                [str(self.root / SERVER), "-m", str(self.root / MODEL), "--host", "127.0.0.1", "--port", str(port),
-                 "-t", str(threads()), "-l", "en", "-nt"],
+                [str(self.root / SERVER), "-m", str(self.root / MODEL), "--vad", "-vm", str(self.root / VAD),
+                 "--host", "127.0.0.1", "--port", str(port), "-t", str(threads()), "-l", "en", "-nt"],
                 cwd=str(self.root), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))  # normal priority: a busy PC starves a lower one
             _kill_with_us(proc)
@@ -177,8 +189,14 @@ class Server:
             proc.kill()
             raise RuntimeError("The speech server took too long to load.")
 
-    def transcribe(self, wav: bytes, timeout: float = TURN_S) -> str:
+    def warm_up(self) -> None:
+        """The slow first pass now, on a short clip, so the person's first turn is quick."""
+        if not self.warm:
+            self.transcribe(WARMUP.read_bytes(), timeout=WARM_S)
+
+    def transcribe(self, wav: bytes, timeout: float = 0.0) -> str:
         port = self.start()
+        timeout = timeout or (TURN_S if self.warm else WARM_S)
         bd = "hm" + uuid.uuid4().hex
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/inference",
@@ -189,13 +207,15 @@ class Server:
                 with LOCAL.open(req, timeout=timeout) as r:
                     out = json.loads(r.read().decode("utf-8", "replace") or "{}")
             except OSError:
-                self.stop()  # stuck or dead: the next phrase starts a fresh one
+                if self.running():
+                    self.stop()  # stuck past the cut: the next phrase starts a fresh one
                 raise
+        self.warm = True
         if out.get("error"):
             raise RuntimeError(str(out["error"])[:200])
         return clean(out.get("text", ""))
 
     def stop(self) -> None:
-        p, self.proc = self.proc, None
+        p, self.proc, self.warm = self.proc, None, False
         if p is not None and p.poll() is None:
             p.kill()

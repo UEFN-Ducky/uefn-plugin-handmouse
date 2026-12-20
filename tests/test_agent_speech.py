@@ -27,6 +27,18 @@ def test_not_ready_until_server_and_model_are_there():
         (root / n).write_bytes(b"x")
     (root / speech.MODEL).write_bytes(b"short")
     assert not speech.ready(root)  # a cut-off model download never counts
+    assert speech.SETUP_MB == 68
+
+
+def test_warmup_clip_is_16k_mono_speech():
+    import wave
+    with wave.open(str(speech.WARMUP), "rb") as w:
+        assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1, 2, 16000)
+        assert 0.5 < w.getnframes() / 16000 < 3.0
+
+
+def test_a_cold_server_gets_the_long_cut_a_warm_one_the_short():
+    assert speech.WARM_S > speech.TURN_S >= 20
 
 
 def test_threads_leave_the_pc_room():

@@ -422,6 +422,7 @@ def register_agent(api) -> None:
     def stop_agent(why: str = "Stop", cancel_chat: bool = False) -> dict:
         """cancel_chat: the person stopped it (bar, Esc twice, panic key, 'stop'): the chat's run ends too."""
         STOP.set()
+        _RUN["gen"] = _RUN.get("gen", 0) + 1  # a turn still being heard is dropped, never sent after a Stop
         _RUN["stopped_at"] = time.time()
         released = input_win.release_all() if sys.platform == "win32" else []
         if _RUN["speaker"] is not None:
@@ -621,31 +622,43 @@ def register_agent(api) -> None:
             _RUN["stt_setup"] = "done"
             set_ready_line("")
             if listening():
-                fast_speech().start()  # warm: the first turn doesn't wait for the model
+                warm_fast_speech()  # the first turn doesn't wait for the model
         except Exception as exc:
             _RUN["stt_setup"] = f"failed: {str(exc)[:160]}"
             set_ready_line("")
             api.log(f"fast speech setup: {str(exc)[:200]}")
 
     def warm_fast_speech() -> None:
+        """Start the speech server and run its slow first pass now (a minute on a busy PC), not on your first turn."""
+        srv = fast_speech()
+        if srv is None or srv.warm or _RUN.get("warming"):
+            return
+        _RUN["warming"] = True
         try:
-            srv = fast_speech()
-            if srv is not None:
-                srv.start()
+            set_ready_line("Getting speech ready (first time this session)…")
+            srv.warm_up()
         except Exception as exc:  # the first turn tries again, or falls back
             api.log(f"fast speech: {str(exc)[:160]}")
+        finally:
+            _RUN["warming"] = False
+            set_ready_line("")
 
     def transcribe(pcm: bytes, live_words: bool = False) -> dict:
         """Words for a recording: Hand Mouse's fast speech; Ducky's own engine only if that can't run."""
         wav = voice.wav_bytes(voice.boost(pcm))
         srv = fast_speech()
         if srv is not None:
+            if live_words and not srv.warm:
+                return {"ok": False, "error": "not warm"}  # a cold pass would hold up the real turn
+            gen = _RUN.get("gen", 0)
             try:
                 return {"ok": True, "text": srv.transcribe(wav), "engine": "fast"}
             except Exception as exc:
                 if live_words:
                     return {"ok": False, "error": str(exc)}
                 fast_error = f"Fast speech: {exc}"
+                if _RUN.get("gen", 0) != gen or not listening():
+                    return {"ok": False, "error": "stopped"}  # turned off meanwhile: never start it again
                 try:  # one fresh server, then give up: never a loop
                     return {"ok": True, "text": srv.transcribe(wav), "engine": "fast"}
                 except Exception:
@@ -704,19 +717,26 @@ def register_agent(api) -> None:
             if voice.peak_level(pcm) < voice.SILENT:
                 raise RuntimeError("Only silence: check your microphone (Windows sound settings, input device).")
             board.set("sending", line="Hearing you")
-            t0 = time.monotonic()
+            t0, gen = time.monotonic(), _RUN.get("gen", 0)
             _RUN["final_busy"] = True
             threading.Thread(target=hearing_clock, args=(t0,), daemon=True, name="handmouse-agent-clock").start()
             try:
                 heard = transcribe(pcm)
             finally:
                 _RUN["final_busy"] = False
+            if _RUN.get("gen", 0) != gen or not listening():
+                result.update(ok=False, error="Stopped before it was sent.")
+                return  # Stop or Turn off while it was being heard: nothing is sent or said
             if not heard.get("ok"):
                 raise RuntimeError(heard.get("error") or "Speech to text failed.")
             result["stt_s"] = round(time.monotonic() - t0, 2)
             result["engine"] = heard.get("engine") or "ducky"
             words = str(heard.get("text") or "").strip()
             if voice.is_noise(words):
+                if str(setting("talk_mode", "hands_free")) == "hands_free":
+                    result.update(ok=False, error="Only noise: nothing sent.")
+                    board.set("ready")  # an open mic hears noise all day: back to 'Just talk', no error line
+                    return
                 raise RuntimeError("Heard no words: speak a little longer or closer to the mic.")
             board.say("you", words)
             if live.is_stop(words):
@@ -908,7 +928,8 @@ def register_agent(api) -> None:
                         "dropped": getattr(lst, "dropped", 0)} if lst is not None else None,
                 "live_words": {"on": not _RUN.get("live_off"), "last_s": _RUN.get("partial_s")},
                 "speech": {"fast_ready": speech.ready(speech_root()), "setup": _RUN.get("stt_setup"),
-                           "running": bool(_RUN.get("stt") is not None and _RUN["stt"].running())},
+                           "running": bool(_RUN.get("stt") is not None and _RUN["stt"].running()),
+                           "warm": bool(_RUN.get("stt") is not None and _RUN["stt"].warm)},
                 "voice_last": getattr(_RUN["speaker"], "last", None) if _RUN["speaker"] is not None else None,
                 "last_talk": read_local("last_talk.json")}
 
