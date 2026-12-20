@@ -37,6 +37,12 @@ def test_silence_and_whisper_noise_are_dropped():
     for w in ("you", " You. ", "Thank you.", "...", "", "Thanks for watching!"):
         assert voice.is_noise(w), w
     assert not voice.is_noise("open the build menu") and not voice.is_noise("thank you, now build verse")
+    soft = struct.pack("<h", 500) * 100
+    assert struct.unpack("<h", voice.boost(soft)[:2])[0] == 8000  # raised, capped at GAIN_MAX
+    louder = struct.pack("<h", 25000) * 100
+    assert voice.boost(louder) == louder  # already loud: untouched
+    v = voice.Vad()
+    assert v.threshold() < 0.03  # a quiet mic (speech ~0.03) still starts a turn
 
 
 def test_listener_talk_gesture_and_states():

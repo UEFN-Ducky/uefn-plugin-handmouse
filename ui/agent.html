@@ -57,6 +57,7 @@
       <div id="talkBox"></div>
       <div class="talkstate" id="talkState" role="status" aria-live="polite"><i></i><span id="talkStateText">Off</span></div>
       <div class="hint" id="talkHint"></div>
+      <div class="hint" id="micLine"></div>
       <div class="line" id="talkLast"></div>
     </section>
 
@@ -149,6 +150,8 @@
     if (busy && lv.line) { const s = document.createElement("div"); s.className = "sub"; s.textContent = lv.line; $("talkStateText").append(s); }
     const heard = (["listening", "sending"].includes(lv.state) && lv.partial) ? [{ who: "you", text: lv.partial + " …", live: true }] : [];
     renderConvo((lv.transcript || []).concat(heard));
+    const m = st.mic;
+    $("micLine").textContent = !m ? "" : `Mic level ${m.level.toFixed(3)} (recent peak ${m.peak.toFixed(3)}; a turn starts above ${m.threshold.toFixed(3)}) · ${m.turns} sent, ${m.dropped} too short`;
     const lt = st.last_talk;
     $("talkLast").className = "line " + (lt ? (lt.ok ? "good" : "bad") : "");
     $("talkLast").textContent = !lt ? "" : lt.ok ? `Sent (${lt.seconds} s)${lt.pointed ? ", " + lt.pointed : ""}.` : `Last try: ${lt.error}`;
@@ -187,7 +190,7 @@
   function schedule() {
     clearTimeout(timer);
     const live = state.live && !["off", "ready"].includes(state.live.state);
-    if (visible) timer = setTimeout(async () => { await refresh(); schedule(); }, state.listening || live ? 250 : 3000);
+    if (visible) timer = setTimeout(async () => { await refresh(); schedule(); }, live ? 300 : state.listening ? 1000 : 3000);
   }
 
   const okDrive = () => call("ui.confirm", { title: "Drive mode", message: "The agent may click and type in your apps. With 'Own cursor' on it uses its own cursor and leaves your mouse alone; off, it moves your real mouse (moving it pauses the agent). The panic key stops it.", confirm: "Use Drive", danger: true }).then((r) => !!r.confirmed, () => false);
@@ -218,7 +221,12 @@
     const cur = (r.ok && r.current) || prefs.voice || "";
     if (cur && !list.some((v) => v.id === cur)) list.push({ id: cur, label: cur + " (not found)" });
     ctl.voice = DuckyKit.dropdown({ label: "Voice", value: cur, options: list.map((v) => ({ value: v.id, label: v.label })),
-      onChange: (v) => saveSettings({ voice: v }) });
+      onChange: async (v) => {
+        if (!(await saveSettings({ voice: v }))) return;
+        $("voiceHint").textContent = "Playing a sample… (a Piper voice downloads once the first time)";
+        const t = await rpc("agent_say", { text: "This is how I sound now.", voice: v });
+        $("voiceHint").textContent = t.ok ? `Played a sample (made in ${t.made_s} s).` : `Couldn't speak: ${t.error}`;
+      } });
     $("voiceBox").replaceChildren(ctl.voice.el);
     $("voiceHint").textContent = r.ok ? `${list.length - 1} voices. Add more in Windows Settings → Time & language → Speech, or with a voice plugin from the Store.` : (r.error || "");
   }

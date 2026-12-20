@@ -21,7 +21,8 @@ MAX_TALK_S = 60
 IDLE_S = 30 * 60
 POLL_S = 0.02
 PARTIAL_S = 1.2  # live words on the bar: the audio so far is transcribed this often while you talk
-SILENT = 0.03  # loudest 100 ms under this: the mic heard nothing
+SILENT = 0.008  # loudest 100 ms under this: the mic heard nothing (quiet mics speak around 0.02-0.05)
+GAIN_TARGET, GAIN_MAX = 20000, 16.0  # quiet recordings are raised to this peak before speech to text
 # what Whisper writes for silence or noise; never a request on its own
 NOISE = {"you", "thank you", "thanks", "thanks for watching", "thank you for watching", "bye", "okay", "so",
          "uh", "um", "hmm", "thank you very much", "please subscribe"}
@@ -57,6 +58,16 @@ def peak_level(pcm: bytes, step: int = RATE * 2 // 10) -> float:
     return max((rms_level(pcm[i:i + step]) for i in range(0, len(pcm), step)), default=0.0)
 
 
+def boost(pcm: bytes) -> bytes:
+    """Raise a quiet recording so its loudest sample is near GAIN_TARGET (at most GAIN_MAX times)."""
+    a = array.array("h", pcm[: len(pcm) // 2 * 2])
+    peak = max((abs(s) for s in a), default=0)
+    if not peak or peak >= GAIN_TARGET:
+        return pcm
+    g = min(GAIN_MAX, GAIN_TARGET / peak)
+    return array.array("h", (max(-32768, min(32767, int(s * g))) for s in a)).tobytes()
+
+
 def is_noise(words: str) -> bool:
     """Whisper's words for silence ('you', 'Thank you.'), or nothing but punctuation."""
     w = " ".join("".join(ch for ch in str(words or "").lower() if ch.isalnum() or ch.isspace()).split())
@@ -75,7 +86,7 @@ class Vad:
         self.above_since = self.quiet_since = self.began = None
 
     def threshold(self) -> float:
-        return max(0.06, self.floor * 3)
+        return max(0.012, self.floor * 3.5)  # low floor: quiet mics must still start a turn
 
     def step(self, level: float, now: float) -> str | None:
         loud = level > self.threshold()
@@ -251,6 +262,8 @@ class Listener:
                  hands_free: bool = False, muted=None, on_partial=None):
         self.vks, self.on_talk, self.element_at = vks, on_talk, element_at
         self.on_partial, self._p_busy, self._p_at = on_partial, False, 0.0  # on_partial(pcm): live words
+        # what the mic hears, for the status and the bar: level now, recent peak, turns sent and dropped
+        self.level_now, self.peak, self.turns, self.dropped, self.threshold = 0.0, 0.0, 0, 0, 0.0
         self.held, self.on_state, self.on_level = held, on_state, on_level
         self.hands_free, self.muted = hands_free, muted  # muted(): Ducky is speaking, don't listen
         self.state, self.since = "ready", time.time()
@@ -344,8 +357,9 @@ class Listener:
                 pushed = self._down(key)
                 for ch in new:
                     lvl = rms_level(ch)
-                    if self.on_level is not None and turn is not None:
-                        self.on_level(lvl)
+                    self.level_now, self.peak, self.threshold = lvl, max(lvl, self.peak * 0.97), vad.threshold()
+                    if self.on_level is not None:
+                        self.on_level(lvl)  # the bar's meter moves whenever the mic hears something
                     ev = "start" if pushed and turn is None else vad.step(1.0 if pushed else lvl, time.monotonic())
                     if turn is None and ev == "start":
                         turn = list(pre)
@@ -362,8 +376,10 @@ class Listener:
                         pcm, turn = b"".join(turn), None
                         pre.clear()
                         if ev == "end":
+                            self.turns += 1
                             self._finish(pcm)
                         else:
+                            self.dropped += 1
                             self._set("ready")
         finally:
             rec.stop()

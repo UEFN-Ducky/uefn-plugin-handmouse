@@ -20,6 +20,7 @@ LABELS = {"off": "Not listening", "ready": "Ready", "listening": "Listening", "s
           "stopped": "Stopped", "done": "Done", "needs_ok": "Needs your OK"}
 STOPPABLE = ("listening", "sending", "thinking", "speaking", "acting", "paused", "needs_ok")
 SHOW_POINTER = ("acting", "paused", "needs_ok")
+ANIMATED = ("listening", "thinking", "speaking", "acting", "sending")
 
 
 def ease(t):
@@ -197,10 +198,19 @@ def main(folder, parent):
         c = bar["c"]
         rows = bar_lines(v)
         H = 58 + (len(rows) * 19 + 10 if rows else 0)
-        bar["w"].geometry("%dx%d+%d+%d" % (W, H, (sw - W) // 2, 14))
+        st = v.get("state", "off")
+        # redraw only on change (or while it animates), resize only when the size changes: a layered
+        # topmost window moved every frame makes the whole desktop lag
+        sig = (st, v.get("line"), round(float(v.get("level", 0)), 2), bool(v.get("mic")), tuple(rows), H)
+        if sig == state.get("sig") and st not in ANIMATED:
+            return
+        state["sig"] = sig
+        geo = "%dx%d+%d+%d" % (W, H, (sw - W) // 2, 14)
+        if geo != state.get("geo"):
+            bar["w"].geometry(geo)
+            state["geo"] = geo
         c.delete("all")
         rrect(c, 1, 1, W - 1, H - 1, 20, fill=BG, outline=EDGE, width=1)
-        st = v.get("state", "off")
         col = COLORS.get(st, MUTED)
         pulse = 0.5 + 0.5 * math.sin(now * 6)
         r = 9 + (v.get("level", 0) * 9 if st == "listening" else 0)
@@ -209,7 +219,7 @@ def main(folder, parent):
             c.create_oval(30 - g, 29 - g, 30 + g, 29 + g, outline=col, width=2)
         c.create_oval(30 - r, 29 - r, 30 + r, 29 + r, fill=col, outline="")
         x = 56
-        if st == "listening":
+        if st in ("listening", "ready") and v.get("mic"):  # the meter: you see it hears you
             for i in range(5):
                 hgt = 4 + 18 * v.get("level", 0) * (0.55 + 0.45 * math.sin(now * 14 + i * 1.3))
                 c.create_rectangle(x + i * 7, 29 - hgt / 2, x + i * 7 + 4, 29 + hgt / 2, fill=col, outline="")

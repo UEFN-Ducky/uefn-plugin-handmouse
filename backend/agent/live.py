@@ -187,6 +187,7 @@ class Speaker:
         self.q: queue.Queue = queue.Queue()
         self.cut = threading.Event()
         self.busy = False
+        self.last: dict | None = None  # the last line's result: why it wasn't heard, if it wasn't
         self.thread = threading.Thread(target=self._run, daemon=True, name="handmouse-agent-voice")
         self.thread.start()
 
@@ -255,6 +256,8 @@ class Speaker:
             self.cut.clear()
             try:
                 out = self.synth(line, self.voice) or {}
+                self.last = {"ok": bool(out.get("ok")), "voice": self.voice, "t": time.time(),
+                             "error": "" if out.get("ok") else str(out.get("error") or "no audio")[:200]}
                 if not out.get("ok") or self.cut.is_set():
                     continue
                 self.busy = True

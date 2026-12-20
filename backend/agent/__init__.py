@@ -7,6 +7,7 @@ the last resort) and act within the mode the person picked.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
@@ -25,6 +26,7 @@ _LISTEN: dict = {"listener": None}  # push to talk, only while turned on
 _RUN: dict = {"overlay": None, "speaker": None, "follow": None, "chat": "", "stopped_at": 0.0}
 CHAT_KEY = "agent.local.chat"
 STOP_HOLD_S = 20  # after a Stop, actions wait this long unless the person talks again
+LIVE_WORDS_MAX_S = 2.5  # a live-words transcription slower than this turns them off (they'd lag the PC)
 
 
 def unload() -> None:
@@ -124,6 +126,33 @@ def register_agent(api) -> None:
         except Exception as exc:  # an older Ducky: Windows voices only
             errors.append(f"Plugin voices: {str(exc)[:120]}")
         return {"ok": True, "voices": rows, "current": str(setting("voice", "") or ""), "errors": errors}
+
+    def say_now(text: str = "", voice_id: str | None = None) -> dict:
+        """Speak one line now and wait: {ok, played_s} or why it couldn't (the voice test)."""
+        from backend import plugin_api
+        line = " ".join(str(text or "This is how I sound.").split())[:300]
+        v = str(setting("voice", "") or "") if voice_id is None else str(voice_id)
+        t0 = time.monotonic()
+        out = live.synth(plugin_api._run, line, v) or {}
+        if not out.get("ok") or not out.get("audio_base64"):
+            return {"ok": False, "voice": v, "error": str(out.get("error") or "The voice gave no audio.")}
+        made = round(time.monotonic() - t0, 2)
+        sp = speaker()
+        sp.hush()
+        sp.cut.clear()
+        t1 = time.monotonic()
+        try:
+            sp._play(base64.b64decode(out["audio_base64"]), str(out.get("mime") or "audio/wav"))
+        except Exception as exc:
+            return {"ok": False, "voice": v, "error": f"Couldn't play it: {exc}"}
+        return {"ok": True, "voice": v, "made_s": made, "played_s": round(time.monotonic() - t1, 2)}
+
+    @api.tool(intent=AGENT_INTENT, listener=False)
+    def handmouse_agent_say(text: str = "", voice: str = "") -> dict:
+        """Say one line out loud now with the agent's voice (voice = an id from handmouse_agent_voices to try another) and wait until it's spoken. Returns how long making and playing took, or why it couldn't speak."""
+        return say_now(text, voice or None)
+
+    api.register_panel_rpc("agent_say", lambda text="", voice="": say_now(text, voice or None))
 
     @api.tool(intent=AGENT_INTENT, listener=False)
     def handmouse_agent_voices() -> dict:
@@ -245,8 +274,7 @@ def register_agent(api) -> None:
                 if listening():
                     ensure_bar()
             if "voice" in changes:
-                speaker().voice = changes["voice"]
-                speaker().say("This is how I sound now.")  # hear the pick at once
+                speaker().voice = changes["voice"]  # the panel plays a sample through agent_say
             if listening() and ({"talk_key", "talk_mode"} & changes.keys()):
                 chat = _LISTEN.get("chat", "")
                 listen(False)
@@ -534,8 +562,13 @@ def register_agent(api) -> None:
         if not _RUN["live_stt"] or voice.peak_level(pcm) < voice.SILENT:
             return
         import base64
+        t0 = time.monotonic()
         out = panel_call("voice_whisper_transcribe",
-                         {"b64_audio": base64.b64encode(voice.wav_bytes(pcm)).decode("ascii")}, 30) or {}
+                         {"b64_audio": base64.b64encode(voice.wav_bytes(voice.boost(pcm))).decode("ascii")}, 30) or {}
+        _RUN["partial_s"] = round(time.monotonic() - t0, 2)
+        if _RUN["partial_s"] > LIVE_WORDS_MAX_S:
+            _RUN["live_stt"] = False  # this PC transcribes too slowly for live words: they'd lag everything
+            api.log(f"live words off: one took {_RUN['partial_s']} s")
         words = str(out.get("text") or "").strip()
         if out.get("ok") and not voice.is_noise(words) and board.snapshot()["state"] == "listening":
             board.set_partial(words)
@@ -552,11 +585,13 @@ def register_agent(api) -> None:
             import base64
             from backend.voice.transcription import transcribe_audio
             board.set("sending", line="Hearing you")
-            audio = base64.b64encode(voice.wav_bytes(pcm)).decode("ascii")
+            audio = base64.b64encode(voice.wav_bytes(voice.boost(pcm))).decode("ascii")
+            t0 = time.monotonic()
             heard = voice.hear(audio, transcribe_audio, panel_call, note=lambda line: board.set("sending", line=line))
             if not heard.get("ok"):
                 raise RuntimeError(heard.get("error") or "Speech to text failed.")
-            if _RUN.get("live_stt") is False:
+            result["stt_s"] = round(time.monotonic() - t0, 2)
+            if _RUN.get("live_stt") is False and "partial_s" not in _RUN:
                 _RUN["live_stt"] = None  # offline speech may have just been set up: live words can start
             words = str(heard.get("text") or "").strip()
             if voice.is_noise(words):
@@ -713,6 +748,12 @@ def register_agent(api) -> None:
                 # what the on-screen bar shows: state, line, the conversation, pointers
                 "live": board.snapshot(),
                 "talk_key": str(_setting(api.plugin_id, "talk_key", "ctrl+alt+space")),
+                # what the mic hears (0..1; a turn starts above threshold), turns sent and dropped as too short
+                "mic": {"level": round(getattr(lst, "level_now", 0.0), 3), "peak": round(getattr(lst, "peak", 0.0), 3),
+                        "threshold": round(getattr(lst, "threshold", 0.0), 3), "turns": getattr(lst, "turns", 0),
+                        "dropped": getattr(lst, "dropped", 0)} if lst is not None else None,
+                "live_words": {"on": _RUN.get("live_stt"), "last_s": _RUN.get("partial_s")},
+                "voice_last": getattr(_RUN["speaker"], "last", None) if _RUN["speaker"] is not None else None,
                 "last_talk": read_local("last_talk.json")}
 
     @api.tool(intent=AGENT_INTENT, listener=False)
