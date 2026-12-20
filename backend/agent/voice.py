@@ -81,7 +81,7 @@ class Vad:
     START_S, END_S, MIN_S = 0.15, 0.8, 0.4
 
     def __init__(self):
-        self.floor = 0.02
+        self.floor = 0.003  # start low and learn up: a high start deafens quiet mics until it adapts
         self.talking = False
         self.above_since = self.quiet_since = self.began = None
 
