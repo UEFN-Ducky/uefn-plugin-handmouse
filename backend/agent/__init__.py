@@ -307,6 +307,8 @@ def register_agent(api) -> None:
         sp = hud.speed(str(setting("action_speed", "balanced")))
         board.speed = str(setting("action_speed", "balanced"))
         plan["pace"] = sp["type_s"]
+        # own cursor: messages to the window, the person keeps their mouse (keys still need the real keyboard)
+        plan["own_cursor"] = plan["rung"] == "input" and intent != "press" and bool(setting("own_cursor", True))
         board.set("acting", line=say, phase="type" if intent == "type" else "click", **shown)
         if point and bar_up():
             time.sleep(min(1.0, sp["glide_s"]))  # the agent cursor gets there first, so you see where it acts
@@ -318,7 +320,7 @@ def register_agent(api) -> None:
 
         try:
             busy_flag.write_text("1", encoding="utf-8")
-            if plan["rung"] == "input":
+            if plan["rung"] == "input" and not plan["own_cursor"]:
                 with guard_win.Guard(STOP, setting("panic_key", "F12"), on_pause) as g:
                     out = act.execute(plan, guard=g, **run)
                 if g.reason:

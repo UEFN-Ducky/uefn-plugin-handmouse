@@ -186,11 +186,12 @@
     if (visible) timer = setTimeout(async () => { await refresh(); schedule(); }, state.listening || live ? 250 : 3000);
   }
 
-  const okDrive = () => call("ui.confirm", { title: "Drive mode", message: "The agent may move your real mouse and type with your keyboard. Moving the mouse or pressing the panic key stops it.", confirm: "Use Drive", danger: true }).then((r) => !!r.confirmed, () => false);
+  const okDrive = () => call("ui.confirm", { title: "Drive mode", message: "The agent may click and type in your apps. With 'Own cursor' on it uses its own cursor and leaves your mouse alone; off, it moves your real mouse (moving it pauses the agent). The panic key stops it.", confirm: "Use Drive", danger: true }).then((r) => !!r.confirmed, () => false);
 
   // [key, kind, label, choices]: the agent's own settings, saved by agent_settings
   const SETTINGS = [
     ["allow_drive", "toggle", "Allow Drive mode (real mouse and keyboard)"],
+    ["own_cursor", "toggle", "Own cursor (the agent clicks and types without moving your mouse; off for games and 3D views)"],
     ["talk_back", "toggle", "Talk back out loud"],
     ["show_bar", "toggle", "On-screen bar and the agent's cursor"],
     ["talk_mode", "dropdown", "How you talk", [["push", "Hold the talk key or gesture"], ["hands_free", "Hands-free (always listening while on)"]]],

@@ -58,6 +58,75 @@ def test_bad_button():
         pass
 
 
+def test_post_click_double_needs_class_style():
+    down, up, dbl, mk = iw.POST_BUTTONS["left"]
+    lp = (20 << 16) | 10
+    assert iw.plan_post_click(10, 20, "left", 2, dbl_ok=True) == [
+        (iw.WM_MOUSEMOVE, 0, lp), (down, mk, lp), (up, 0, lp), (dbl, mk, lp), (up, 0, lp)]
+    assert [m for m, _, _ in iw.plan_post_click(10, 20, "left", 2, dbl_ok=False)].count(down) == 2
+    assert iw.plan_post_click(-5, 0)[0][2] == 0xFFFB  # negative client x keeps 16 bits
+
+
+def test_post_scroll_and_text():
+    assert iw.plan_post_scroll(100, 200, 3) == [(iw.WM_MOUSEWHEEL, ((-360) & 0xFFFF) << 16, (200 << 16) | 100)]
+    groups = iw.plan_post_text("a\n😀")
+    assert groups[0] == [(iw.WM_CHAR, ord("a"), 1)]
+    assert [m for m, _, _ in groups[1]] == [iw.WM_KEYDOWN, iw.WM_CHAR, iw.WM_KEYUP]
+    assert len(groups[2]) == 2  # surrogate pair
+
+
+def test_own_cursor_never_touches_the_real_mouse():
+    import act
+
+    class Hands:
+        TYPE_PAUSE_S = 0
+        plan_post_text = staticmethod(iw.plan_post_text)
+
+        def __init__(self, hit=55):
+            self.hit, self.calls = hit, []
+
+        def send(self, recs):
+            raise AssertionError("real mouse used")
+
+        def virtual_screen(self):
+            return VS
+
+        def post_click(self, x, y, top, button="left", count=1):
+            self.calls.append(("click", x, y, top, button, count))
+            return self.hit
+
+        def post_scroll(self, x, y, n, top):
+            self.calls.append(("scroll", n))
+            return bool(self.hit)
+
+        def post_text(self, hwnd, text, stop, pace):
+            self.calls.append(("text", hwnd, text))
+            return len(iw.plan_post_text(text))
+
+        def focus_of(self, hwnd):
+            return hwnd + 1
+
+    class Dpi:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    run = dict(hwnd=7, call_tool=None, uia=None, parse_keys=None, stop=None, dpi=Dpi)
+    h = Hands()
+    out = act.execute({"rung": "input", "intent": "double_click", "at": [5, 6], "own_cursor": True, "target": "x"}, iw=h, **run)
+    assert out["ok"] and h.calls == [("click", 5, 6, 7, "left", 2)]
+    h = Hands()
+    assert act.execute({"rung": "input", "intent": "type", "at": [5, 6], "text": "hi", "own_cursor": True, "target": "x"}, iw=h, **run)["ok"]
+    assert h.calls[-1] == ("text", 55, "hi")  # into the clicked control
+    h = Hands()
+    assert act.execute({"rung": "input", "intent": "type", "text": "hi", "own_cursor": True, "target": ""}, iw=h, **run)["ok"]
+    assert h.calls == [("text", 8, "hi")]  # no point: the window's focused control
+    out = act.execute({"rung": "input", "intent": "click", "at": [5, 6], "own_cursor": True, "target": "x"}, iw=Hands(hit=0), **run)
+    assert not out["ok"] and "Own cursor" in out["error"]
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

@@ -115,6 +115,36 @@ def where(plan: dict) -> tuple[list | None, list | None]:
     return None, None
 
 
+OWN_CURSOR_MISS = "Nothing there takes the agent's own cursor. Turn off 'Own cursor' in the agent's Settings for this app."
+
+
+def _own_cursor(plan: dict, intent: str, at, hwnd: int, iw, stop) -> dict:
+    """Click, scroll and type with window messages: the person's mouse, keyboard focus and window stay put."""
+    did = describe(plan)
+    if intent == "type":
+        target = iw.post_click(at[0], at[1], hwnd) if at else (hwnd and iw.focus_of(hwnd))
+        if not target:
+            return {"ok": False, "error": OWN_CURSOR_MISS if at else "No window to type into: say where."}
+        text = plan.get("text", "")
+        # the clicked control itself: its queue handles the click before the letters
+        n = iw.post_text(target, text, stop, plan.get("pace", iw.TYPE_PAUSE_S))
+        return {"ok": n == len(iw.plan_post_text(text)), "did": did, "typed": n, "own_cursor": True}
+    if intent == "scroll":
+        try:
+            notches = int(float(plan.get("text") or 3))
+        except ValueError:
+            return {"ok": False, "error": "scroll text is the number of notches, e.g. '3' or '-3'."}
+        if not at:
+            return {"ok": False, "error": "Say where to scroll."}
+        ok = iw.post_scroll(at[0], at[1], notches, hwnd)
+    elif not at:
+        return {"ok": False, "error": "No point to act on."}
+    else:
+        ok = bool(iw.post_click(at[0], at[1], hwnd, "right" if intent == "right_click" else "left",
+                                2 if intent == "double_click" else 1))
+    return {"ok": True, "did": did, "own_cursor": True} if ok else {"ok": False, "error": OWN_CURSOR_MISS}
+
+
 class _NoGuard:
     def moving(self):
         pass
@@ -154,6 +184,8 @@ def execute(plan: dict, *, hwnd: int, call_tool, uia, iw, parse_keys, stop, dpi,
             sent = iw.send(recs)
             return {"ok": sent == len(recs), "did": describe(plan)}
         at = plan.get("at")
+        if plan.get("own_cursor"):
+            return _own_cursor(plan, intent, at, hwnd, iw, stop)
         if intent == "type":
             if at:
                 move_send(iw.plan_click(at[0], at[1], vs), at)

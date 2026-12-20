@@ -178,6 +178,137 @@ def type_text(text: str, stop: threading.Event | None = None, pace: float = TYPE
     return n
 
 
+# ---------- own cursor: window messages, the person's mouse and focus stay put ----------
+# ponytail: posted messages reach classic Win32, WinForms, WPF-hosted and most Chromium windows; apps that
+# read the real cursor or raw input (games, 3D viewports) ignore them -> turn "own cursor" off for those.
+
+WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_KEYDOWN, WM_KEYUP, WM_CHAR = 0x0200, 0x020A, 0x0100, 0x0101, 0x0102
+POST_BUTTONS = {"left": (0x0201, 0x0202, 0x0203, 0x0001), "right": (0x0204, 0x0205, 0x0206, 0x0002),
+                "middle": (0x0207, 0x0208, 0x0209, 0x0010)}  # down, up, double-click, MK_ flag
+
+
+def _xy(x: int, y: int) -> int:
+    return ((int(y) & 0xFFFF) << 16) | (int(x) & 0xFFFF)
+
+
+def plan_post_click(cx: int, cy: int, button: str = "left", count: int = 1, dbl_ok: bool = True) -> list[tuple]:
+    """(msg, wParam, lParam) at client point cx, cy. The 2nd click of a pair is a double-click
+    message when the window's class takes them (dbl_ok), as Windows itself would send."""
+    if button not in POST_BUTTONS:
+        raise ValueError("button is left, right or middle")
+    down, up, dbl, mk = POST_BUTTONS[button]
+    lp = _xy(cx, cy)
+    out = [(WM_MOUSEMOVE, 0, lp)]
+    for i in range(max(1, min(3, int(count)))):
+        out += [(dbl if (i % 2 and dbl_ok) else down, mk, lp), (up, 0, lp)]
+    return out
+
+
+def plan_post_scroll(sx: int, sy: int, notches: int) -> list[tuple]:
+    """Wheel at screen point sx, sy (WM_MOUSEWHEEL takes screen coordinates); notches > 0 scrolls down."""
+    return [(WM_MOUSEWHEEL, ((-120 * int(notches)) & 0xFFFF) << 16, _xy(sx, sy))]
+
+
+def plan_post_text(text: str) -> list[list[tuple]]:
+    """One group per character, like plan_text. Newlines are a Return key press."""
+    groups = []
+    for ch in str(text):
+        if ch == "\n":
+            groups.append([(WM_KEYDOWN, VK_RETURN, 1), (WM_CHAR, 13, 1), (WM_KEYUP, VK_RETURN, 0xC0000001)])
+            continue
+        units = ch.encode("utf-16-le")
+        groups.append([(WM_CHAR, int.from_bytes(units[i:i + 2], "little"), 1) for i in range(0, len(units), 2)])
+    return groups
+
+
+def _user32():
+    import ctypes
+    from ctypes import wintypes
+    u = ctypes.windll.user32
+    u.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    u.WindowFromPoint.argtypes = [wintypes.POINT]
+    u.WindowFromPoint.restype = wintypes.HWND
+    u.ChildWindowFromPointEx.argtypes = [wintypes.HWND, wintypes.POINT, wintypes.UINT]
+    u.ChildWindowFromPointEx.restype = wintypes.HWND
+    u.ScreenToClient.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+    u.GetClassLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+    u.GetClassLongPtrW.restype = ctypes.c_size_t
+    return ctypes, wintypes, u
+
+
+def window_at(x: int, y: int, top: int = 0) -> tuple[int, int, int]:
+    """(deepest child window under screen x, y, client x, client y). Inside `top` when given, so the
+    agent's own see-through overlay is never the target."""
+    ctypes, wintypes, u = _user32()
+    w = top or u.WindowFromPoint(wintypes.POINT(int(x), int(y))) or 0
+    while w:
+        pt = wintypes.POINT(int(x), int(y))
+        u.ScreenToClient(w, ctypes.byref(pt))
+        child = u.ChildWindowFromPointEx(w, pt, 0x0007) or 0  # skip invisible, disabled, transparent
+        if not child or child == w:
+            return int(w), pt.x, pt.y
+        w = child
+    return 0, 0, 0
+
+
+def post(hwnd: int, msgs: list[tuple]) -> int:
+    """PostMessage each (msg, wParam, lParam) to hwnd; returns how many were queued."""
+    if sys.platform != "win32":
+        raise RuntimeError("Input is on Windows only.")
+    _, _, u = _user32()
+    n = 0
+    for m, wp, lp in msgs:
+        if not u.PostMessageW(hwnd, m, wp, lp):
+            break
+        n += 1
+    return n
+
+
+def post_click(x: int, y: int, top: int = 0, button: str = "left", count: int = 1) -> int:
+    """Click at screen x, y without the real cursor. Returns the window clicked (0 = none there)."""
+    w, cx, cy = window_at(x, y, top)
+    if not w:
+        return 0
+    _, _, u = _user32()
+    dbl_ok = bool(u.GetClassLongPtrW(w, -26) & 0x0008)  # GCL_STYLE has CS_DBLCLKS
+    msgs = plan_post_click(cx, cy, button, count, dbl_ok)
+    return w if post(w, msgs) == len(msgs) else 0
+
+
+def post_scroll(x: int, y: int, notches: int, top: int = 0) -> bool:
+    w, _, _ = window_at(x, y, top)
+    return bool(w) and post(w, plan_post_scroll(x, y, notches)) == 1
+
+
+def focus_of(hwnd: int) -> int:
+    """The control with keyboard focus in hwnd's thread (its window when none)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class GUITHREADINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD), ("hwndActive", wintypes.HWND),
+                    ("hwndFocus", wintypes.HWND), ("hwndCapture", wintypes.HWND), ("hwndMenuOwner", wintypes.HWND),
+                    ("hwndMoveSize", wintypes.HWND), ("hwndCaret", wintypes.HWND), ("rcCaret", wintypes.RECT)]
+
+    u = ctypes.windll.user32
+    gi = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    tid = u.GetWindowThreadProcessId(wintypes.HWND(hwnd), None)
+    if tid and u.GetGUIThreadInfo(tid, ctypes.byref(gi)) and gi.hwndFocus:
+        return int(gi.hwndFocus)
+    return int(hwnd)
+
+
+def post_text(hwnd: int, text: str, stop: threading.Event | None = None, pace: float = TYPE_PAUSE_S) -> int:
+    """Type into hwnd's focused control by window messages; returns characters sent."""
+    n = 0
+    for group in plan_post_text(text):
+        if (stop is not None and stop.is_set()) or post(hwnd, group) != len(group):
+            break
+        n += 1
+        time.sleep(max(0.001, float(pace)))
+    return n
+
+
 def release_all() -> list[str]:
     """Let go of every key and button the agent still holds."""
     with _held_lock:
