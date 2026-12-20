@@ -568,23 +568,41 @@ def register_agent(api) -> None:
     def warm_speech() -> None:
         """Load offline Whisper now (Ducky loads it in the background when asked if it's installed) and
         say so on the bar until a tiny clip comes back, so the first turn doesn't hit the 30 s cut."""
+        if _RUN.get("warming") or _RUN.get("speech_warm"):
+            return  # one warm-up at a time, and only once per session
+        _RUN["warming"] = True
         try:
             if not panel_call("voice_whisper_installed", {}, 15):
                 return
+            clip = base64.b64encode(voice.wav_bytes(bytes(voice.RATE // 2 * 2))).decode("ascii")
+            set_ready_line("Loading offline speech… talk once it says Just talk")
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline and listening():
+                try:
+                    panel_call("voice_whisper_transcribe", {"b64_audio": clip}, 35)
+                    _RUN["speech_warm"] = True
+                    break
+                except Exception:
+                    time.sleep(2)  # still loading behind Ducky's 30 s cut: ask again
         except Exception:
-            return  # no offline speech in this Ducky: OpenAI or setup happens on the first turn
-        clip = base64.b64encode(voice.wav_bytes(bytes(voice.RATE // 2 * 2))).decode("ascii")
-        deadline = time.monotonic() + 180
-        while time.monotonic() < deadline and listening():
-            if board.snapshot()["state"] == "ready":
-                board.set("ready", line="Loading offline speech… (first time after Ducky starts)")
-            try:
-                panel_call("voice_whisper_transcribe", {"b64_audio": clip}, 35)
-                break
-            except Exception:
-                time.sleep(2)  # still loading behind Ducky's 30 s cut: ask again
+            pass  # no offline speech in this Ducky: OpenAI or setup happens on the first turn
+        finally:
+            _RUN["warming"] = False
+            set_ready_line("")
+
+    def set_ready_line(line: str) -> None:
+        """The line the bar shows while it waits for you ('' = the usual one); kept across turns."""
+        _RUN["ready_line"] = line
+        board.ready_line = ready_line()
         if board.snapshot()["state"] == "ready":
-            board.set("ready", line="Just talk" if str(setting("talk_mode", "hands_free")) == "hands_free" else "Ready")
+            board.set("ready")
+
+    def ready_line() -> str:
+        if _RUN.get("ready_line"):
+            return _RUN["ready_line"]
+        if str(setting("talk_mode", "hands_free")) == "hands_free":
+            return "Just talk"
+        return f"Hold {setting('talk_key', 'ctrl+alt+space')} to talk"
 
     def on_partial(pcm: bytes) -> None:
         """Live words on the bar while the person talks: offline Whisper, and only once a whole turn came
@@ -717,7 +735,8 @@ def register_agent(api) -> None:
                 on_silent=lambda: board.set("ready", line="Your mic gives only silence: pick your microphone in the agent's Settings"),
                 muted=lambda: bool(_RUN["speaker"] is not None and _RUN["speaker"].busy)).start()
             board.mic = True
-            board.set("ready", line="Just talk" if hands_free else f"Hold {talk} to talk")
+            board.ready_line = ready_line()
+            board.set("ready")
             threading.Thread(target=warm_speech, daemon=True, name="handmouse-agent-warm").start()
             ensure_bar()
             getattr(api, "keep_alive", lambda _r: None)("push to talk")

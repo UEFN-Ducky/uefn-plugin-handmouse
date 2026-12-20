@@ -87,6 +87,7 @@ class Board:
         self.partial = ""  # your words so far while you talk
         self.mic = False  # listening is on (the bar's Mic switch)
         self.pinned = True  # the bar always shows, even when nothing happens
+        self.ready_line = ""  # what 'ready' says when nobody gives a line (one steady text, no flicker)
         self.speed = "balanced"
 
     def set(self, state: str, **fields) -> dict:
@@ -95,6 +96,8 @@ class Board:
         with self.lock:
             if state in ("off", "ready"):
                 self.base = state
+            if state == "ready" and not fields.get("line"):
+                fields["line"] = self.ready_line
             self.view = {"state": state, "t": time.time(), **{k: v for k, v in fields.items() if v is not None}}
             if state != "listening":
                 self.level = 0.0
@@ -145,6 +148,8 @@ class Board:
         now = time.time() if now is None else now
         with self.lock:
             v = settle(self.view, self.base, now)
+            if v is not self.view and v["state"] == "ready":
+                v["line"] = self.ready_line
             self.view = v
             return {**v, "base": self.base, "level": round(self.level, 3), "speed": self.speed, "partial": self.partial,
                     "mic": self.mic, "pinned": self.pinned,

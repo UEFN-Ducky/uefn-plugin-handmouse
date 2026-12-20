@@ -23,6 +23,16 @@ def test_states_reach_the_file():
     assert b.active()
 
 
+def test_ready_keeps_one_steady_line():
+    b = board()
+    b.ready_line = "Just talk"
+    b.set("ready")
+    assert b.snapshot()["line"] == "Just talk"
+    b.set("thinking", line="Working on it")
+    b.view["t"] -= 1000  # the passing state expires back to ready: the same line, no flicker
+    assert b.snapshot()["state"] == "ready" and b.snapshot()["line"] == "Just talk"
+
+
 def test_passing_state_falls_back_to_the_base():
     b = board()
     b.set("ready")
