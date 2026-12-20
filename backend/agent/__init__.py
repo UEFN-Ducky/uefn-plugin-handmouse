@@ -501,22 +501,43 @@ def register_agent(api) -> None:
 
     # ---------- push to talk ----------
 
-    def voice_chat(fresh: bool = False) -> str:
-        doc = data.get(CHAT_KEY) or {}
-        cid = str(doc.get("chat_id") or "") if isinstance(doc, dict) else ""
-        if cid and not fresh:
-            return cid
-        made = api.call_tool("ducky_create_chat", {"title": "Hand Mouse voice"}) or {}
-        cid = str(made.get("id") or made.get("chat_id") or made.get("conv_id") or "")
-        if cid:
-            data.put(CHAT_KEY, {"name": "Hand Mouse voice chat", "chat_id": cid})
-        return cid
-
     def chat_rows(cid: str) -> list[dict]:
         out = api.call_tool("ducky_read_chat", {"conv_id": cid})
         if isinstance(out, str):
             out = json.loads(out)
         return [r for r in (out or {}).get("messages") or [] if isinstance(r, dict)]
+
+    def rows_when_saved(cid: str, wait_s: float) -> list[dict] | None:
+        """The chat's rows, waiting up to wait_s for it to reach disk (Ducky saves chats a moment later).
+        None = it isn't there."""
+        deadline = time.monotonic() + wait_s
+        while True:
+            try:
+                return chat_rows(cid)
+            except Exception as exc:
+                if "not found" not in str(exc).lower():
+                    raise
+                if time.monotonic() >= deadline:
+                    return None
+                time.sleep(0.3)
+
+    def open_voice_chat() -> tuple[str, list[dict]]:
+        """The voice chat and its rows: the given or saved one, else one new chat (made once, kept)."""
+        given = str(_LISTEN.get("chat") or "")
+        doc = data.get(CHAT_KEY) or {}
+        saved = str(doc.get("chat_id") or "") if isinstance(doc, dict) else ""
+        for cid in dict.fromkeys(c for c in (given, saved) if c):
+            rows = rows_when_saved(cid, 1.5)
+            if rows is not None:
+                return cid, rows
+        _LISTEN["chat"] = ""  # gone (deleted, or another project's): make one new voice chat
+        made = api.call_tool("ducky_create_chat", {"title": "Hand Mouse voice"}) or {}
+        cid = str(made.get("id") or made.get("chat_id") or made.get("conv_id") or "")
+        if not cid:
+            raise RuntimeError("Couldn't open a chat for voice.")
+        data.put(CHAT_KEY, {"name": "Hand Mouse voice chat", "chat_id": cid})  # kept: never a new chat each turn
+        rows = rows_when_saved(cid, 6.0)
+        return cid, rows or []  # still saving: it starts empty anyway
 
     def follow(cid: str, rows: list[dict]) -> None:
         """Speak and show what the chat's agent writes and does until it goes quiet."""
@@ -526,12 +547,17 @@ def register_agent(api) -> None:
         _RUN.update(follow=token, chat=cid)
 
         def loop() -> None:
+            misses = 0
             while _RUN["follow"] is token:
                 time.sleep(live.FOLLOW_POLL_S)
                 try:
                     new = f.step(chat_rows(cid))
-                except Exception as exc:  # the chat is busy saving: try again next poll
+                    misses = 0
+                except Exception as exc:  # the chat is busy saving: try again next poll, but never forever
+                    misses += 1
                     api.log(f"follow chat: {str(exc)[:160]}")
+                    if misses >= 20:
+                        break
                     continue
                 for kind, text in new:
                     if kind == "ask":  # a question card the person can't see: say it, they answer out loud
@@ -699,19 +725,7 @@ def register_agent(api) -> None:
                 return
             _RUN["stopped_at"] = 0.0  # talking again lifts an earlier Stop
             STOP.clear()
-            cid = str(_LISTEN.get("chat") or "") or voice_chat()
-            if not cid:
-                raise RuntimeError("Couldn't open a chat for voice.")
-            try:
-                rows = chat_rows(cid)
-            except Exception as exc:
-                if "not found" not in str(exc).lower():
-                    raise
-                _LISTEN["chat"] = ""  # the chat was deleted: start a new voice chat
-                cid = voice_chat(fresh=True)
-                if not cid:
-                    raise RuntimeError("Couldn't open a chat for voice.") from exc
-                rows = chat_rows(cid)
+            cid, rows = open_voice_chat()
             reply = lane(words, rows) if talk_back() else {"ok": False}
             spoken = str(reply.get("text") or "").strip() if reply.get("ok") else ""
             if spoken:
@@ -721,8 +735,15 @@ def register_agent(api) -> None:
                 result.update(ok=True, chat_id=cid, answered=True)  # the voice model answered: no agent run
                 return
             board.set("thinking", line="Working on it")
-            api.call_tool("ducky_send_chat_message", {"conv_id": cid, "message": voice.compose_message(words, p),
-                                                      "wait_for_reply": False})
+            msg = {"conv_id": cid, "message": voice.compose_message(words, p), "wait_for_reply": False}
+            for tries_left in (3, 2, 1, 0):  # a chat made a moment ago may still be saving
+                try:
+                    api.call_tool("ducky_send_chat_message", msg)
+                    break
+                except Exception as exc:
+                    if not tries_left or "not found" not in str(exc).lower():
+                        raise
+                    time.sleep(1.0)
             follow(cid, rows)
             result.update(ok=True, chat_id=cid, pointed=voice.describe_pointed(p), seconds=round(len(pcm) / (voice.RATE * 2), 1))
         except Exception as exc:  # shown in the panel and status; never the words themselves
