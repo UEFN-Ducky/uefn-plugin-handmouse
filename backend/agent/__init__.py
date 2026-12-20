@@ -27,7 +27,7 @@ _RUN: dict = {"overlay": None, "speaker": None, "follow": None, "chat": "", "sto
 CHAT_KEY = "agent.local.chat"
 STOP_HOLD_S = 20  # after a Stop, actions wait this long unless the person talks again
 LIVE_WORDS_MAX_S = 2.5  # a live-words transcription slower than this turns them off (they'd lag the PC)
-STT_TRIES = 4  # a turn's transcription retried this often when Ducky's 30 s request cut ends it
+STT_WAIT_S = 120  # after Ducky's 30 s request cut: how long to wait for Whisper's queue to empty
 
 
 def unload() -> None:
@@ -590,6 +590,27 @@ def register_agent(api) -> None:
             _RUN["warming"] = False
             set_ready_line("")
 
+    def after_cut(audio: str) -> dict | None:
+        """Ducky cut the turn at 30 s, but Whisper still works on it (and on anything queued before it).
+        Re-sending now would only queue more, so wait until a tiny silent clip comes back (the queue is
+        empty), then send the turn once."""
+        clip = base64.b64encode(voice.wav_bytes(bytes(voice.RATE // 2 * 2))).decode("ascii")
+        deadline = time.monotonic() + STT_WAIT_S
+        while time.monotonic() < deadline:
+            board.set("sending", line="Offline speech is busy: waiting for it")
+            try:
+                panel_call("voice_whisper_transcribe", {"b64_audio": clip}, 35)
+            except Exception:
+                time.sleep(1)
+                continue
+            board.set("sending", line="Hearing you")
+            try:
+                out = panel_call("voice_whisper_transcribe", {"b64_audio": audio}, 35) or {}
+            except Exception as exc:
+                return {"ok": False, "error": f"Offline speech is too slow on this PC: {exc}"}
+            return out if out.get("ok") else {"ok": False, "error": str(out.get("error") or "Offline speech failed.")}
+        return None
+
     def set_ready_line(line: str) -> None:
         """The line the bar shows while it waits for you ('' = the usual one); kept across turns."""
         _RUN["ready_line"] = line
@@ -641,12 +662,9 @@ def register_agent(api) -> None:
             t0 = time.monotonic()
             _RUN["final_busy"] = True
             try:
-                for attempt in range(STT_TRIES):  # Ducky cuts a request at 30 s while Whisper loads or works
-                    heard = voice.hear(audio, transcribe_audio, panel_call,
-                                       note=lambda line: board.set("sending", line=line))
-                    if heard.get("ok") or "timed out" not in str(heard.get("error") or ""):
-                        break
-                    board.set("sending", line=f"Offline speech is still working ({attempt + 2}/{STT_TRIES})")
+                heard = voice.hear(audio, transcribe_audio, panel_call, note=lambda line: board.set("sending", line=line))
+                if not heard.get("ok") and "timed out" in str(heard.get("error") or ""):
+                    heard = after_cut(audio) or heard
             finally:
                 _RUN["final_busy"] = False
             if not heard.get("ok"):
