@@ -44,6 +44,33 @@ def unload() -> None:
         input_win.release_all()
 
 
+def stop_orphans() -> int:
+    """Listeners, bars, speech servers and voices left by an earlier copy of this plugin: an update loads
+    a new copy while the old copy's threads keep running (two agents hearing the same mic, one that no
+    Stop reaches). Stops them all, so only one agent ever listens. Returns how many were running."""
+    import gc
+
+    found = 0
+    for obj in gc.get_objects():
+        cls = type(obj)
+        mod, name = str(getattr(cls, "__module__", "")), cls.__name__
+        try:
+            if name == "Listener" and mod.endswith("agent.voice") and obj.alive():
+                obj.stop()
+                found += 1
+            elif name == "Server" and mod.endswith("agent.speech") and obj.running():
+                obj.stop()
+                found += 1
+            elif name == "Overlay" and mod.endswith("agent.hud") and obj.running():
+                obj.stop()
+                found += 1
+            elif name == "Speaker" and mod.endswith("agent.live"):
+                obj.hush()
+        except Exception:  # one odd leftover never stops the plugin loading
+            continue
+    return found
+
+
 def _parse_keys():
     """Hand Mouse's own key parser ('ctrl+shift+t' -> virtual keys), shared with its gestures."""
     from .. import parse_keys
@@ -65,6 +92,9 @@ def _allow_drive(plugin_id: str) -> bool:
 
 def register_agent(api) -> None:
     data = api.data
+    left = stop_orphans()  # nothing of this copy exists yet: everything running belongs to an older one
+    if left:
+        api.log(f"agent: stopped {left} leftover listener/bar/speech from an earlier copy")
 
     def adir() -> Path:
         # this PC only: screenshots never sync, whatever the plugin's data choice
@@ -945,11 +975,12 @@ def register_agent(api) -> None:
     api.register_panel_rpc("agent_status", lambda: status())
 
     def boot() -> None:
-        """With Ducky: the bar shows (with its Mic switch), and listening comes back on if it was on."""
+        """With Ducky: the bar shows with its Mic switch OFF. The mic never turns itself on: only the person
+        turns listening on (the panel or the bar), so it never hears anything by accident."""
         try:
             if setting("listen_on", False):
-                listen(True)
-            elif setting("bar_off", False):
+                agent_settings({"listen_on": False})
+            if setting("bar_off", False):
                 board.pinned = False  # turned off last time: stays off until listening is turned on
             else:
                 ensure_bar()
