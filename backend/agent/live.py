@@ -179,6 +179,15 @@ class Follower:
         return ((time.time() if now is None else now) - self.last_change) > FOLLOW_IDLE_S
 
 
+SND_ASYNC, SND_NODEFAULT, SND_FILENAME = 0x0001, 0x0002, 0x00020000
+
+
+def _play_sound(path: str | None, flags: int) -> bool:
+    """winmm PlaySoundW through ctypes: Ducky's own Python has no winsound module."""
+    import ctypes
+    return bool(ctypes.windll.winmm.PlaySoundW(path, None, flags))
+
+
 class Speaker:
     """One line at a time in Ducky's Windows voice. on_speaking(True/False) pauses the mic around it."""
 
@@ -205,8 +214,7 @@ class Speaker:
                 break
         self.cut.set()
         if sys.platform == "win32":
-            import winsound
-            winsound.PlaySound(None, winsound.SND_PURGE)
+            _play_sound(None, 0)  # stops what plays now
 
     def _play_mci(self, path: str) -> None:
         """MP3 and other non-WAV speech (TTS plugins) through Windows' own MCI player."""
@@ -227,7 +235,6 @@ class Speaker:
 
     def _play(self, data: bytes, mime: str = "audio/wav") -> None:
         import wave
-        import winsound
         ext = EXT.get(str(mime or "").split(";")[0].strip().lower(), ".mp3")
         fd, path = tempfile.mkstemp(suffix=ext, prefix="hm-voice-")
         try:
@@ -238,12 +245,13 @@ class Speaker:
                 return
             with wave.open(path) as w:
                 secs = w.getnframes() / float(w.getframerate() or 1)
-            winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+            if not _play_sound(path, SND_FILENAME | SND_ASYNC | SND_NODEFAULT):
+                raise RuntimeError("Windows couldn't play the sound (no audio output?).")
             end = time.monotonic() + secs + 0.1
             while time.monotonic() < end and not self.cut.is_set():
                 time.sleep(0.03)
             if self.cut.is_set():
-                winsound.PlaySound(None, winsound.SND_PURGE)
+                _play_sound(None, 0)
         finally:
             try:
                 os.remove(path)
