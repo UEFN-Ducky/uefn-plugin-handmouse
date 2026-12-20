@@ -113,9 +113,15 @@ class Board:
 
     def set_level(self, level: float) -> None:
         """Mic loudness 0..1 while listening (the bar's level meter); written by the next set/write."""
+        lvl, now = max(0.0, min(1.0, float(level))), time.monotonic()
         with self.lock:
-            self.level = max(0.0, min(1.0, float(level)))
-        self.write()
+            moved = abs(lvl - self.level) >= 0.01
+            self.level = lvl
+            due = now - getattr(self, "_level_at", 0.0) >= 0.2  # at most 5 writes a second for the meter
+            if due and moved:
+                self._level_at = now
+        if due and moved:
+            self.write()
 
     def say(self, who: str, text: str) -> None:
         line = " ".join(str(text or "").split())[:LINE_MAX]

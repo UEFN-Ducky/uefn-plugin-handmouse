@@ -18,6 +18,7 @@ import wave
 
 RATE = 16000
 MAX_TALK_S = 60
+MAX_TURN_S = 15  # hands-free: a turn is cut here even if the room never goes quiet
 IDLE_S = 30 * 60
 POLL_S = 0.02
 PARTIAL_S = 1.2  # live words on the bar: the audio so far is transcribed this often while you talk
@@ -80,10 +81,12 @@ class Vad:
     END_S of quiet. step(level, now) -> 'start' | 'end' | None. Turns under MIN_S are dropped."""
 
     START_S, END_S, MIN_S = 0.15, 0.8, 0.4
+    END_FRAC = 0.25  # while talking, under this share of the turn's loudest is quiet (a fan or hum ends turns too)
 
     def __init__(self):
         self.floor = 0.003  # start low and learn up: a high start deafens quiet mics until it adapts
         self.talking = False
+        self.turn_peak = 0.0
         self.above_since = self.quiet_since = self.began = None
 
     def threshold(self) -> float:
@@ -99,21 +102,23 @@ class Vad:
             if self.above_since is None:
                 self.above_since = now
             if now - self.above_since >= self.START_S:
-                self.talking, self.began, self.quiet_since = True, self.above_since, None
+                self.talking, self.began, self.quiet_since, self.turn_peak = True, self.above_since, None, level
                 return "start"
             return None
-        if loud:
+        self.turn_peak = max(self.turn_peak, level)
+        if level > max(self.threshold(), self.turn_peak * self.END_FRAC):
             self.quiet_since = None
             return None
         if self.quiet_since is None:
             self.quiet_since = now
         if now - self.quiet_since >= self.END_S:
             self.talking, self.above_since = False, None
+            self.floor = max(self.floor, level / 2)  # the 'quiet' that ended it is the room now: no instant re-start
             return "end" if self.quiet_since - self.began >= self.MIN_S else "drop"
         return None
 
     def reset(self) -> None:
-        self.talking, self.above_since, self.quiet_since = False, None, None
+        self.talking, self.above_since, self.quiet_since, self.turn_peak = False, None, None, 0.0
 
 
 def hear(audio: str, transcribe, panel_call, note=lambda line: None) -> dict:
@@ -280,7 +285,9 @@ class Listener:
     Ends on stop() or after IDLE_S. state: ready | listening | sending, told to on_state as it changes."""
 
     def __init__(self, vks: list[int], on_talk, element_at=None, held=None, on_state=None, on_level=None,
-                 hands_free: bool = False, muted=None, on_partial=None, device: int = 0xFFFFFFFF, on_silent=None):
+                 hands_free: bool = False, muted=None, on_partial=None, device: int = 0xFFFFFFFF, on_silent=None,
+                 busy=None):
+        self.busy = busy  # busy(): the last turn is still being transcribed; new talk waits (no pile-up)
         self.device, self.on_silent = device, on_silent  # on_silent(): the mic gave only silence for SILENT_WARN_S
         self.vks, self.on_talk, self.element_at = vks, on_talk, element_at
         self.on_partial, self._p_busy, self._p_at = on_partial, False, 0.0  # on_partial(pcm): live words
@@ -373,7 +380,7 @@ class Listener:
             while not self.stop_ev.wait(POLL_S):  # no idle timeout: hands-free stays on until turned off
                 new = rec.pump()
                 rec.chunks.clear()
-                if self.muted is not None and self.muted():
+                if (self.muted is not None and self.muted()) or (turn is None and self.busy is not None and self.busy()):
                     vad.reset()
                     turn = None
                     continue
@@ -396,7 +403,7 @@ class Listener:
                     if turn is not None:
                         turn.append(ch)
                         self._partial(turn)
-                        if len(turn) * 0.1 > MAX_TALK_S:
+                        if len(turn) * 0.1 > MAX_TURN_S:
                             ev = "end"
                     else:
                         pre.append(ch)

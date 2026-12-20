@@ -499,10 +499,10 @@ def register_agent(api) -> None:
 
     # ---------- push to talk ----------
 
-    def voice_chat() -> str:
+    def voice_chat(fresh: bool = False) -> str:
         doc = data.get(CHAT_KEY) or {}
         cid = str(doc.get("chat_id") or "") if isinstance(doc, dict) else ""
-        if cid:
+        if cid and not fresh:
             return cid
         made = api.call_tool("ducky_create_chat", {"title": "Hand Mouse voice"}) or {}
         cid = str(made.get("id") or made.get("chat_id") or made.get("conv_id") or "")
@@ -646,6 +646,14 @@ def register_agent(api) -> None:
         if out.get("ok") and not voice.is_noise(words) and board.snapshot()["state"] == "listening":
             board.set_partial(words)
 
+    def hearing_clock(t0: float) -> None:
+        """Seconds on the bar while speech to text works, so a slow PC shows progress, not a stuck line."""
+        while _RUN.get("final_busy"):
+            time.sleep(1.0)
+            snap = board.snapshot()
+            if _RUN.get("final_busy") and snap["state"] == "sending" and str(snap.get("line") or "").startswith("Hearing you"):
+                board.set("sending", line=f"Hearing you · {int(time.monotonic() - t0)} s")
+
     def on_talk(pcm: bytes, p: dict) -> None:
         result = {"t": time.time()}
         try:
@@ -661,6 +669,7 @@ def register_agent(api) -> None:
             audio = base64.b64encode(voice.wav_bytes(voice.boost(pcm))).decode("ascii")
             t0 = time.monotonic()
             _RUN["final_busy"] = True
+            threading.Thread(target=hearing_clock, args=(t0,), daemon=True, name="handmouse-agent-clock").start()
             try:
                 heard = voice.hear(audio, transcribe_audio, panel_call, note=lambda line: board.set("sending", line=line))
                 if not heard.get("ok") and "timed out" in str(heard.get("error") or ""):
@@ -685,7 +694,16 @@ def register_agent(api) -> None:
             cid = str(_LISTEN.get("chat") or "") or voice_chat()
             if not cid:
                 raise RuntimeError("Couldn't open a chat for voice.")
-            rows = chat_rows(cid)
+            try:
+                rows = chat_rows(cid)
+            except Exception as exc:
+                if "not found" not in str(exc).lower():
+                    raise
+                _LISTEN["chat"] = ""  # the chat was deleted: start a new voice chat
+                cid = voice_chat(fresh=True)
+                if not cid:
+                    raise RuntimeError("Couldn't open a chat for voice.") from exc
+                rows = chat_rows(cid)
             reply = lane(words, rows) if talk_back() else {"ok": False}
             spoken = str(reply.get("text") or "").strip() if reply.get("ok") else ""
             if spoken:
@@ -749,7 +767,7 @@ def register_agent(api) -> None:
             _LISTEN["listener"] = voice.Listener(
                 vks, on_talk, uia.element_at, held=(root / "talk_hold").exists, on_state=on_state,
                 on_level=board.set_level, hands_free=hands_free, on_partial=on_partial,
-                device=voice.mic_id(str(setting("mic", "") or "")),
+                device=voice.mic_id(str(setting("mic", "") or "")), busy=lambda: bool(_RUN.get("final_busy")),
                 on_silent=lambda: board.set("ready", line="Your mic gives only silence: pick your microphone in the agent's Settings"),
                 muted=lambda: bool(_RUN["speaker"] is not None and _RUN["speaker"].busy)).start()
             board.mic = True

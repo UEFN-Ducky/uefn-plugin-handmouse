@@ -108,6 +108,30 @@ def test_vad_drops_a_click():
     assert "end" not in events and "drop" in events
 
 
+def test_vad_ends_over_a_hum():
+    v = voice.Vad()
+    t, events = 0.0, []
+    for _ in range(10):  # speech at 0.2
+        events.append(v.step(0.2, t))
+        t += 0.1
+    for _ in range(12):  # a fan at 0.03: above the room threshold, far under the speech
+        events.append(v.step(0.03, t))
+        t += 0.1
+    assert events.count("start") == 1 and events.count("end") == 1
+
+
+def test_level_meter_writes_are_throttled():
+    import hud
+    import tempfile
+    b = hud.Board(Path(tempfile.mkdtemp(prefix="hm-hud-")))
+    b.set("listening")
+    writes = []
+    b.write = lambda: writes.append(1) or {}
+    for i in range(20):  # 20 chunks in a burst
+        b.set_level(0.1 + i * 0.02)
+    assert len(writes) <= 2
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
