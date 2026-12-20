@@ -15,7 +15,7 @@ AGENT, YOU = "#8b5cf6", "#38bdf8"
 COLORS = {"off": "#71717a", "ready": "#22c55e", "listening": "#f43f5e", "sending": "#fbbf24", "thinking": "#a78bfa",
           "speaking": "#34d399", "acting": "#60a5fa", "paused": "#fbbf24", "stopped": "#ef4444", "done": "#22c55e",
           "needs_ok": "#f59e0b"}
-LABELS = {"off": "Hand Mouse agent", "ready": "Ready", "listening": "Listening", "sending": "Got it",
+LABELS = {"off": "Not listening", "ready": "Ready", "listening": "Listening", "sending": "Got it",
           "thinking": "Thinking", "speaking": "Speaking", "acting": "Working", "paused": "Paused: you have the mouse",
           "stopped": "Stopped", "done": "Done", "needs_ok": "Needs your OK"}
 STOPPABLE = ("listening", "sending", "thinking", "speaking", "acting", "paused", "needs_ok")
@@ -39,7 +39,7 @@ def title(view):
 
 
 def visible(view, now):
-    if view.get("state", "off") != "off":
+    if view.get("pinned") or view.get("state", "off") != "off":  # pinned: the bar always shows
         return True
     tr = view.get("transcript") or []
     return bool(tr) and now - tr[-1]["t"] < 8
@@ -72,6 +72,16 @@ def bar_lines(view, n=64, keep=3):
     return rows[-7:]
 
 
+def stop_box(W):
+    return (W - 96, 15, W - 18, 43)
+
+
+def mic_box(W, stoppable):
+    """The Mic on/off switch: left of Stop while Stop shows, else at the right edge."""
+    right = stop_box(W)[0] - 8 if stoppable else W - 18
+    return (right - 92, 15, right, 43)
+
+
 def pointer_on(view, now):
     """Where the agent cursor goes, or None: while it works, and 2.5 s after it said what it would do."""
     p = view.get("point")
@@ -87,6 +97,8 @@ def selftest():
     assert title({"state": "listening", "t": 10, "now": 12.34})[0] == "Listening… 2.3 s"
     assert title({"state": "acting", "line": "Clicking Build Verse"}) == ("Working", "Clicking Build Verse")
     assert not visible({"state": "off", "transcript": []}, 0)
+    assert visible({"state": "off", "pinned": True, "transcript": []}, 0)
+    assert mic_box(600, True)[2] < stop_box(600)[0] and mic_box(600, False)[2] == 600 - 18
     assert visible({"state": "off", "transcript": [{"who": "you", "text": "hi", "t": 95}]}, 100)
     assert wrap("aa bb cc", 5) == ["aa bb", "cc"]
     rows = bar_lines({"transcript": [{"who": "you", "text": "open the build menu", "t": 0},
@@ -168,13 +180,16 @@ def main(folder, parent):
     marks = [popup(True) for _ in range(6)]
     folder_stop = os.path.join(folder, "hud_stop")
     state = {"view": {}, "pos": None, "from": None, "to": None, "t0": 0.0, "arrived": 0.0, "stop_box": None,
-             "last_parent": 0.0}
+             "mic_box": None, "last_parent": 0.0}
 
     def on_click(e):
-        b = state["stop_box"]
+        b, m = state["stop_box"], state["mic_box"]
         if b and b[0] <= e.x <= b[2] and b[1] <= e.y <= b[3]:
             with open(folder_stop, "w") as fh:
                 fh.write("1")
+        elif m and m[0] <= e.x <= m[2] and m[1] <= e.y <= m[3]:
+            with open(os.path.join(folder, "hud_mic"), "w") as fh:  # the plugin turns listening on / off
+                fh.write("off" if state["view"].get("mic") else "on")
 
     bar["c"].bind("<Button-1>", on_click)
 
@@ -202,14 +217,20 @@ def main(folder, parent):
         head, line = title(v)
         c.create_text(x, 29, text=head, anchor="w", fill=FG, font=f_head)
         lx = x + f_head.measure(head) + 10
-        room = W - lx - (110 if st in STOPPABLE else 20)
+        room = W - lx - (210 if st in STOPPABLE else 120)
         if line and room > 40:
             while line and f_line.measure(line) > room:
                 line = line[:-2]
             c.create_text(lx, 29, text=line, anchor="w", fill=MUTED, font=f_line)
         state["stop_box"] = None
+        mb = mic_box(W, st in STOPPABLE)
+        on = bool(v.get("mic"))
+        rrect(c, *mb, 13, fill="#0f2a1c" if on else "#24242c", outline="#22c55e" if on else EDGE)
+        c.create_oval(mb[0] + 12, 25, mb[0] + 20, 33, fill="#22c55e" if on else MUTED, outline="")
+        c.create_text(mb[0] + 54, 29, text="Mic on" if on else "Mic off", fill=FG if on else MUTED, font=f_line)
+        state["mic_box"] = mb
         if st in STOPPABLE:
-            b = (W - 96, 15, W - 18, 43)
+            b = stop_box(W)
             rrect(c, *b, 13, fill="#3b1a22", outline="#7f1d1d")
             c.create_text((b[0] + b[2]) / 2, 29, text="Stop", fill="#fca5a5", font=f_head)
             c.create_text(W - 57, 50, text="Esc Esc", fill=MUTED, font=f_small)

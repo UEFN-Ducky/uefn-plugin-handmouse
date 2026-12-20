@@ -85,6 +85,8 @@ class Board:
         self.marks: list[dict] = []
         self.level = 0.0
         self.partial = ""  # your words so far while you talk
+        self.mic = False  # listening is on (the bar's Mic switch)
+        self.pinned = True  # the bar always shows, even when nothing happens
         self.speed = "balanced"
 
     def set(self, state: str, **fields) -> dict:
@@ -145,6 +147,7 @@ class Board:
             v = settle(self.view, self.base, now)
             self.view = v
             return {**v, "base": self.base, "level": round(self.level, 3), "speed": self.speed, "partial": self.partial,
+                    "mic": self.mic, "pinned": self.pinned,
                     "glide_s": speed(self.speed)["glide_s"], "transcript": list(self.transcript),
                     "marks": [m for m in self.marks if m["until"] > now], "now": now}
 
@@ -168,8 +171,9 @@ class Overlay:
 
     POLL_S = 0.03
 
-    def __init__(self, board: Board, on_stop, panic_vk: int = 0x7B):
+    def __init__(self, board: Board, on_stop, panic_vk: int = 0x7B, on_mic=None):
         self.board, self.on_stop, self.panic_vk = board, on_stop, panic_vk
+        self.on_mic = on_mic  # on_mic(True/False): the bar's Mic switch was clicked
         self.proc: subprocess.Popen | None = None
         self.done = threading.Event()
         self.thread: threading.Thread | None = None
@@ -187,7 +191,7 @@ class Overlay:
         folder = self.board.path.parent
         src = folder / "hud_main.py"
         src.write_text(script, encoding="utf-8")
-        for name in ("hud_stop", "hud_quit"):
+        for name in ("hud_stop", "hud_quit", "hud_mic"):
             (folder / name).unlink(missing_ok=True)
         self.proc = subprocess.Popen([str(python), str(src), "--dir", str(folder), "--parent", str(os.getpid())],
                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -213,8 +217,17 @@ class Overlay:
         key = ctypes.windll.user32.GetAsyncKeyState
         esc = DoubleEsc()
         stop_file = self.board.path.parent / "hud_stop"
+        mic_file = self.board.path.parent / "hud_mic"
         while not self.done.wait(self.POLL_S):
             reason = ""
+            if mic_file.exists():
+                try:
+                    want = mic_file.read_text(encoding="utf-8").strip() == "on"
+                    mic_file.unlink(missing_ok=True)
+                    if self.on_mic is not None:
+                        threading.Thread(target=self.on_mic, args=(want,), daemon=True).start()
+                except OSError:
+                    pass  # the bar is still writing it: next poll
             if stop_file.exists():
                 stop_file.unlink(missing_ok=True)
                 reason = "Stop button"

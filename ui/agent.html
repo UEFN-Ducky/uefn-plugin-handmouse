@@ -133,14 +133,16 @@
     if (mode) mode.set(st.mode);
     $("modeHint").textContent = MODE_HINT[st.mode] || "";
     if (talk) talk.set(!!st.listening);
-    $("talkHint").textContent = st.can_act ? `Hold ${st.talk_key} (or a hand gesture set to "Talk to agent" in Hand Mouse), speak, let go. Change the key under Settings below.` : "Push to talk works on Windows only.";
+    $("talkHint").textContent = !st.can_act ? "Listening works on Windows only." : st.talk_mode === "hands_free"
+      ? `Hands-free: just talk. Your words show on the top bar as you speak. You can also hold ${st.talk_key}. Turn the mic on or off here or on the bar.`
+      : `Hold ${st.talk_key} (or a hand gesture set to "Talk to agent" in Hand Mouse), speak, let go. Change it under Settings below.`;
     // the agent's live state (the same as the on-screen bar) wins over the mic's own state
     const lv = st.live || {}, busy = lv.state && !["off", "ready"].includes(lv.state);
     const ts = busy ? lv.state : (st.talk_state || "off");
     const secs = Math.max(0, Date.now() / 1000 - ((busy ? lv.t : st.talk_since) || 0)).toFixed(1);
     const free = st.talk_mode === "hands_free";
     $("talkState").className = "talkstate " + ts;
-    const head = { off: "Off: turn Push to talk on", ready: free ? "Ready: just speak" : `Ready: hold ${st.talk_key} or your talk gesture`,
+    const head = { off: "Not listening: turn the mic on", ready: free ? "Ready: just speak" : `Ready: hold ${st.talk_key} or your talk gesture`,
       listening: `Listening… ${secs} s`, sending: "Hearing you…", thinking: "Thinking…", speaking: "Speaking",
       acting: "Working", paused: "Paused: you have the mouse", stopped: "Stopped", done: "Done", needs_ok: "Needs your OK" }[ts] || ts;
     $("talkStateText").replaceChildren(document.createTextNode(head));
@@ -196,7 +198,7 @@
     ["own_cursor", "toggle", "Own cursor (the agent clicks and types without moving your mouse; off for games and 3D views)"],
     ["talk_back", "toggle", "Talk back out loud"],
     ["show_bar", "toggle", "On-screen bar and the agent's cursor"],
-    ["talk_mode", "dropdown", "How you talk", [["push", "Hold the talk key or gesture"], ["hands_free", "Hands-free (always listening while on)"]]],
+    ["talk_mode", "dropdown", "How you talk", [["hands_free", "Hands-free: always listening while the mic is on"], ["push", "Hold the talk key or gesture"]]],
     ["talk_key", "dropdown", "Hold to talk", [["ctrl+alt+space", "Ctrl+Alt+Space"], ["ctrl+shift+space", "Ctrl+Shift+Space"], ["f8", "F8"]]],
     ["panic_key", "dropdown", "Panic key (stops the agent at once)", [["F12", "F12"], ["PAUSE", "Pause / Break"], ["END", "End"]]],
     ["action_speed", "dropdown", "Action speed (how fast it clicks and types)", [["deliberate", "Deliberate"], ["balanced", "Balanced"], ["fast", "Fast"]]],
@@ -261,7 +263,7 @@
     mode = DuckyKit.segmented({ label: "Mode", value: "rehearse", onChange: setMode,
       options: [{ value: "rehearse", label: "Rehearse" }, { value: "assist", label: "Assist" }, { value: "drive", label: "Drive" }] });
     $("modeBox").append(mode.el);
-    talk = DuckyKit.toggle({ label: "Push to talk", value: false, onChange: async (v) => {
+    talk = DuckyKit.toggle({ label: "Listening (mic on; also on the top bar)", value: false, onChange: async (v) => {
       const r = await rpc("agent_listen", { on: v });
       if (!r.ok) { showErr(r.error); talk.set(false); } else { showErr(""); await refresh(); schedule(); }
     } });

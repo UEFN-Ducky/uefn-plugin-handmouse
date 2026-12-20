@@ -86,7 +86,8 @@ def register_agent(api) -> None:
             return
         if _RUN["overlay"] is None:
             panic = guard_win.PANIC_VK.get(str(setting("panic_key", "F12")).upper(), 0x7B)
-            _RUN["overlay"] = hud.Overlay(board, on_stop=lambda why: stop_agent(why, cancel_chat=True), panic_vk=panic)
+            _RUN["overlay"] = hud.Overlay(board, on_stop=lambda why: stop_agent(why, cancel_chat=True), panic_vk=panic,
+                                          on_mic=lambda on: listen(on, _LISTEN.get("chat", "")))
         out = _RUN["overlay"].start(Path(api.local_dir()) / "venv" / "Scripts" / "pythonw.exe", hud_src.HUD)
         if not out.get("ok"):
             api.log(f"on-screen bar: {out.get('error')}")
@@ -593,11 +594,15 @@ def register_agent(api) -> None:
 
     def listen(on: bool = False, chat_id: str = "") -> dict:
         cur = _LISTEN["listener"]
+        if bool(setting("listen_on", False)) != bool(on):
+            agent_settings({"listen_on": bool(on)})  # remembered: listening comes back on with Ducky
         if not on:
             if cur is not None:
                 cur.stop()
                 _LISTEN["listener"] = None
                 getattr(api, "release", lambda: None)()
+            board.mic = False
+            board.set("off")
             return {"ok": True, "listening": False}
         if sys.platform != "win32":
             return {"ok": False, "error": "Push to talk is on Windows only."}
@@ -623,6 +628,7 @@ def register_agent(api) -> None:
                     if state == "ready" and board.snapshot()["state"] == "listening":
                         board.set("ready")
                     elif state == "off":
+                        board.mic = False
                         board.set("off")
 
             hands_free = str(setting("talk_mode", "push")) == "hands_free"
@@ -630,7 +636,8 @@ def register_agent(api) -> None:
                 vks, on_talk, uia.element_at, held=(root / "talk_hold").exists, on_state=on_state,
                 on_level=board.set_level, hands_free=hands_free, on_partial=on_partial,
                 muted=lambda: bool(_RUN["speaker"] is not None and _RUN["speaker"].busy)).start()
-            board.set("ready")
+            board.mic = True
+            board.set("ready", line="Just talk" if hands_free else f"Hold {talk} to talk")
             ensure_bar()
             getattr(api, "keep_alive", lambda _r: None)("push to talk")
         return {"ok": True, "listening": True, "talk_key": talk, "chat_id": _LISTEN["chat"] or "(Hand Mouse voice chat)",
@@ -716,3 +723,18 @@ def register_agent(api) -> None:
         return status()
 
     api.register_panel_rpc("agent_status", lambda: status())
+
+    def boot() -> None:
+        """With Ducky: the bar shows (with its Mic switch), and listening comes back on if it was on."""
+        try:
+            if setting("listen_on", False):
+                listen(True)
+            else:
+                ensure_bar()
+        except Exception as exc:  # a mic or bar that can't start never stops the plugin loading
+            api.log(f"agent boot: {str(exc)[:200]}")
+
+    if sys.platform == "win32":
+        t = threading.Timer(3.0, boot)
+        t.daemon = True
+        t.start()

@@ -956,7 +956,7 @@
     // srcdoc, not src: the page server's frame-ancestors refuses a plugin page framed inside another
     if (on && !f.dataset.loaded) {
       f.dataset.loaded = "1";
-      fetch("agent.html").then((r) => r.text()).then((html) => { f.srcdoc = html; },
+      fetch("agent.html", { cache: "no-store" }).then((r) => r.text()).then((html) => { f.srcdoc = html; },
         () => { f.dataset.loaded = ""; toast("Couldn't load the agent", V("red")); });
     }
     $("agentView").hidden = !on;

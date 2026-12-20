@@ -334,9 +334,7 @@ class Listener:
             return
         vad, pre, turn = Vad(), collections.deque(maxlen=4), None  # 0.4 s kept from before the start
         try:
-            while not self.stop_ev.wait(POLL_S):
-                if time.monotonic() - self.last > IDLE_S:
-                    return
+            while not self.stop_ev.wait(POLL_S):  # no idle timeout: hands-free stays on until turned off
                 new = rec.pump()
                 rec.chunks.clear()
                 if self.muted is not None and self.muted():
