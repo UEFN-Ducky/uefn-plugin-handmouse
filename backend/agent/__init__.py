@@ -124,6 +124,11 @@ def register_agent(api) -> None:
             errors.append(f"Plugin voices: {str(exc)[:120]}")
         return {"ok": True, "voices": rows, "current": str(setting("voice", "") or ""), "errors": errors}
 
+    @api.tool(intent=AGENT_INTENT, listener=False)
+    def handmouse_agent_voices() -> dict:
+        """Every voice the Hand Mouse agent can talk with (Windows' own and each TTS plugin's) and the current one. Set one with handmouse_agent_settings({'voice': <its id>})."""
+        return voices()
+
     api.register_panel_rpc("agent_voices", lambda: voices())
 
     def talk_back() -> bool:
